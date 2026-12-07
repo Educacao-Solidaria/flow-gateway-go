@@ -19,6 +19,7 @@ import (
 
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/auth"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/circuitbreaker"
+	"github.com/Educacao-Solidaria/flow-gateway-go/internal/contextinject"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/health"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/pipeline"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/raghttp"
@@ -48,6 +49,7 @@ type (
 		Timeout                                     time.Duration
 		DegradeOnError, IncludeSourceURI, NoBreaker bool
 		Breaker                                     *circuitbreaker.Breaker
+		Injector                                    *contextinject.Injector
 		Logger                                      *slog.Logger
 	}
 	Adapter struct {
@@ -251,7 +253,16 @@ func (a *Adapter) PreInterceptor() pipeline.PreInterceptor {
 		}
 		if len(used) > 0 {
 			cc.RetrievedContext = append(slices.Clone(cc.RetrievedContext), used...)
-			cc.Request.Messages = append([]domain.ChatMessage{{Role: domain.RoleSystem, Content: "Contexto recuperado:\n" + formatted}}, cc.Request.Messages...)
+			if inj := a.opts.Injector; inj != nil {
+				req, ir, ierr := inj.Inject(cc.Request, contextinject.FromHits(res.Hits))
+				if ierr != nil {
+					return ierr
+				}
+				cc.Request = req
+				cc.SetMeta("rag_context_truncated", ir.Truncated || ir.Dropped > 0)
+			} else {
+				cc.Request.Messages = append([]domain.ChatMessage{{Role: domain.RoleSystem, Content: "Contexto recuperado:\n" + formatted}}, cc.Request.Messages...)
+			}
 		}
 		return nil
 	}

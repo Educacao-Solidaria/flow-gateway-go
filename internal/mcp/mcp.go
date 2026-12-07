@@ -46,6 +46,9 @@ type (
 	HandlerFunc func(ctx context.Context, params json.RawMessage) (any, error)
 	Options     struct {
 		ProtocolVersion, ServerName, ServerVersion, Instructions string
+		SupportedVersions                                        []string
+		Capabilities                                             *ServerCapabilities
+		StrictProtocolVersion, RequireHandshake                  bool
 		Validator                                                *validator.Cache
 		Logger                                                   *slog.Logger
 	}
@@ -54,6 +57,7 @@ type (
 		validator *validator.Cache
 		opts      Options
 		log       *slog.Logger
+		sessions  *sessionStore
 		mu        sync.RWMutex
 		handlers  map[string]HandlerFunc
 	}
@@ -134,25 +138,27 @@ func NewDispatcher(reg pkgmcp.Registry, opts Options) (*Dispatcher, error) {
 		return nil, errors.New("mcp: registry não pode ser nil")
 	}
 	opts.ProtocolVersion = cmp.Or(opts.ProtocolVersion, DefaultProtocolVersion)
+	opts.SupportedVersions = normalizeSupported(opts.ProtocolVersion, opts.SupportedVersions)
+	caps := DefaultCapabilities()
+	if opts.Capabilities != nil {
+		caps = opts.Capabilities.clone()
+	}
+	opts.Capabilities = &caps
 	opts.ServerName = cmp.Or(opts.ServerName, "flow-gateway")
 	opts.ServerVersion = cmp.Or(opts.ServerVersion, version.Version)
 	opts.Validator = cmp.Or(opts.Validator, new(validator.Cache))
 	opts.Logger = cmp.Or(opts.Logger, slog.Default())
-	d := &Dispatcher{registry: reg, validator: opts.Validator, opts: opts, log: opts.Logger}
+	d := &Dispatcher{registry: reg, validator: opts.Validator, opts: opts, log: opts.Logger, sessions: &sessionStore{byID: map[any]*Session{}}}
 	d.handlers = map[string]HandlerFunc{
-		MethodPing: objHandler(func(context.Context) (any, error) { return map[string]any{}, nil }),
-		MethodInitialize: objHandler(func(context.Context) (any, error) {
-			return map[string]any{"protocolVersion": d.opts.ProtocolVersion, "instructions": d.opts.Instructions,
-				"capabilities": map[string]any{"tools": map[string]any{}, "resources": map[string]any{}, "prompts": map[string]any{}},
-				"serverInfo":   map[string]string{"name": d.opts.ServerName, "version": d.opts.ServerVersion}}, nil
-		}),
+		MethodPing:                    objHandler(func(context.Context) (any, error) { return map[string]any{}, nil }),
+		MethodInitialize:              d.handleInitialize,
 		MethodToolsList:               sortedList("tools", reg.ListTools, func(t pkgmcp.ToolDescription) string { return t.Name }),
 		MethodToolsCall:               d.handleToolsCall,
 		MethodResourcesList:           sortedList("resources", reg.ListResources, func(r pkgmcp.ResourceDescription) string { return r.URI }),
 		MethodResourcesRead:           d.handleResourcesRead,
 		MethodPromptsList:             sortedList("prompts", reg.ListPrompts, func(p pkgmcp.PromptDescription) string { return p.Name }),
 		MethodPromptsGet:              d.handlePromptsGet,
-		MethodNotificationInitialized: objHandler(func(context.Context) (any, error) { return nil, nil }),
+		MethodNotificationInitialized: d.handleInitialized,
 	}
 	return d, nil
 }
@@ -206,6 +212,12 @@ func (d *Dispatcher) Dispatch(ctx context.Context, peer mcpws.Peer, req *jsonrpc
 	}()
 	if peer != nil {
 		ctx = context.WithValue(ctx, peerKey{}, peer)
+	}
+	if !d.checkHandshake(peer, req) {
+		if req.IsNotification() {
+			return nil
+		}
+		return jsonrpc.NewErrorResponse(req.ID, jsonrpc.CodeInvalidRequest, "sessão MCP não inicializada", nil)
 	}
 	d.mu.RLock()
 	handler, ok := d.handlers[req.Method]

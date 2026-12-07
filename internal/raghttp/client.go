@@ -32,7 +32,24 @@ import (
 
 // maxBody é o teto do corpo de resposta lido: a busca devolve o chunk inteiro,
 // embedding incluso (50 resultados de 1536 dimensões ficam perto de 1 MiB).
-const maxBody = 8 << 20
+const (
+	maxBody        = 8 << 20
+	HeaderDegraded = "X-Search-Degraded"
+)
+
+type (
+	SearchParams struct {
+		Query          string         `json:"query"`
+		TopK           int            `json:"top_k"`
+		Alpha          float32        `json:"alpha"`
+		TenantID       string         `json:"tenant_id,omitempty"`
+		FilterMetadata map[string]any `json:"filter_metadata,omitempty"`
+	}
+	SearchOutcome struct {
+		Result         *rag.SearchResult
+		DegradedReason string
+	}
+)
 
 // Client implementa rag.Client e é seguro para uso concorrente.
 type Client struct {
@@ -61,11 +78,7 @@ func New(baseURL string, hc *http.Client) (*Client, error) {
 		indexTimeout: time.Minute, attempts: 3, backoff: 50 * time.Millisecond}, nil
 }
 
-type searchReq struct {
-	Query string  `json:"query"`
-	TopK  int     `json:"top_k"`
-	Alpha float32 `json:"alpha"`
-}
+func (c *Client) Breaker() *circuitbreaker.Breaker { return c.breaker }
 
 // searchResp é o HybridSearchOutput, com do Chunk só o que o rag.ChunkHit usa.
 type searchResp struct {
@@ -87,15 +100,13 @@ type indexReq struct {
 	Title     string `json:"title"`
 	Content   string `json:"content"`
 	SourceURI string `json:"source_uri"`
+	TenantID  string `json:"tenant_id,omitempty"`
 }
 
-// HybridSearch implementa rag.Client: results vira hits, rrf_score vira Score
-// e o metadata.source_uri do chunk vira SourceURI (vazio se ausente: o Chunk do
-// brain-router não tem campo de origem, convenção do contrato).
-func (c *Client) HybridSearch(ctx context.Context, query string, topK int, alpha float32) (*rag.SearchResult, error) {
-	req := searchReq{query, topK, alpha}
+// Search executa POST /api/v1/search com tenant_id, filter_metadata e leitura de X-Search-Degraded.
+func (c *Client) Search(ctx context.Context, p SearchParams) (*SearchOutcome, error) {
 	var out searchResp
-	err := c.attempt(ctx, c.searchTimeout, "/api/v1/search", req, &out)
+	hdr, err := c.attempt(ctx, c.searchTimeout, "/api/v1/search", p, &out)
 	for i := 1; i < c.attempts && retryable(err); i++ {
 		t := time.NewTimer(c.backoff << (i - 1))
 		select {
@@ -104,7 +115,7 @@ func (c *Client) HybridSearch(ctx context.Context, query string, topK int, alpha
 			return nil, ctx.Err()
 		case <-t.C:
 		}
-		err = c.attempt(ctx, c.searchTimeout, "/api/v1/search", req, &out) // a cortada no meio não chega ao Unmarshal: out fica intacto
+		hdr, err = c.attempt(ctx, c.searchTimeout, "/api/v1/search", p, &out) // a cortada no meio não chega ao Unmarshal: out fica intacto
 	}
 	if err != nil {
 		return nil, err
@@ -114,16 +125,37 @@ func (c *Client) HybridSearch(ctx context.Context, query string, topK int, alpha
 		src, _ := r.Chunk.Metadata["source_uri"].(string)
 		hits[i] = rag.ChunkHit{ID: r.Chunk.ID, Content: r.Chunk.Content, SourceURI: src, Score: r.RRFScore, Rank: r.Rank}
 	}
-	return &rag.SearchResult{Query: out.Query, Hits: hits, TotalFound: out.TotalFound, ExecutionTimeMs: out.ExecutionTimeMs}, nil
+	return &SearchOutcome{Result: &rag.SearchResult{Query: out.Query, Hits: hits, TotalFound: out.TotalFound, ExecutionTimeMs: out.ExecutionTimeMs}, DegradedReason: strings.TrimSpace(hdr.Get(HeaderDegraded))}, nil
+}
+
+// HybridSearch implementa rag.Client: results vira hits, rrf_score vira Score
+// e o metadata.source_uri do chunk vira SourceURI (vazio se ausente: o Chunk do
+// brain-router não tem campo de origem, convenção do contrato).
+func (c *Client) HybridSearch(ctx context.Context, query string, topK int, alpha float32) (*rag.SearchResult, error) {
+	res, err := c.Search(ctx, SearchParams{Query: query, TopK: topK, Alpha: alpha})
+	if err != nil {
+		return nil, err
+	}
+	return res.Result, nil
 }
 
 // IndexDocument implementa rag.Client (uri vira source_uri). Não repete sozinho.
 func (c *Client) IndexDocument(ctx context.Context, title string, content string, uri string) (*rag.IndexResult, error) {
+	return c.IndexWithTenant(ctx, title, content, uri, "")
+}
+
+// IndexWithTenant indexa documento no brain-router-py propagando tenant_id opcional.
+func (c *Client) IndexWithTenant(ctx context.Context, title, content, uri, tenantID string) (*rag.IndexResult, error) {
 	var out rag.IndexResult
-	if err := c.attempt(ctx, c.indexTimeout, "/api/v1/index", indexReq{title, content, uri}, &out); err != nil {
+	if _, err := c.attempt(ctx, c.indexTimeout, "/api/v1/index", indexReq{title, content, uri, strings.TrimSpace(tenantID)}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+func (c *Client) Health(ctx context.Context) error {
+	_, err := c.post(ctx, "/healthz", nil, nil)
+	return err
 }
 
 // Close implementa rag.Client. O transporte é de quem o passou a New.
@@ -132,45 +164,51 @@ func (c *Client) Close() error { return nil }
 // attempt faz uma chamada com prazo próprio, passando pelo disjuntor. A
 // desistência do chamador não conta como falha do brain-router; o prazo
 // vencido da tentativa conta, como ErrUpstreamTimeout.
-func (c *Client) attempt(ctx context.Context, timeout time.Duration, path string, in, out any) error {
+func (c *Client) attempt(ctx context.Context, timeout time.Duration, path string, in, out any) (http.Header, error) {
 	done, err := c.breaker.Allow()
 	if err != nil {
-		return err // circuito aberto: falha na hora
+		return nil, err // circuito aberto: falha na hora
 	}
 	actx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	err = c.post(actx, path, in, out)
+	hdr, err := c.post(actx, path, in, out)
 	switch {
 	case err == nil:
 	case ctx.Err() != nil:
 		done(context.Canceled)
-		return ctx.Err()
+		return nil, ctx.Err()
 	case actx.Err() != nil:
 		err = fmt.Errorf("%w: brain-router não respondeu em %s", gwerrors.ErrUpstreamTimeout, timeout)
 	}
 	done(err)
-	return err
+	return hdr, err
 }
 
-// post manda in em JSON e decodifica em out a resposta 2xx; o resto vira
-// *gwerrors.GatewayError com o status e o envelope {"error": {code, message}}.
-func (c *Client) post(ctx context.Context, path string, in, out any) error {
-	body, err := json.Marshal(in)
-	if err != nil {
-		return fmt.Errorf("raghttp: codificando o pedido: %w", err) // ex.: alpha NaN
+// post manda in em JSON (POST) ou GET sem corpo (in == nil) e decodifica em out a resposta 2xx;
+// o resto vira *gwerrors.GatewayError com o status e o envelope {"error": {code, message}}.
+func (c *Client) post(ctx context.Context, path string, in, out any) (http.Header, error) {
+	method, body := http.MethodGet, io.Reader(nil)
+	if in != nil {
+		raw, err := json.Marshal(in)
+		if err != nil {
+			return nil, fmt.Errorf("raghttp: codificando o pedido: %w", err) // ex.: alpha NaN
+		}
+		method, body = http.MethodPost, bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	if id := logger.TraceID(ctx); id != "" {
 		req.Header.Set("X-Request-Id", id)
 	}
 	tracing.Inject(ctx, req.Header)
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { // até o EOF, para a conexão voltar ao pool
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxBody))
@@ -181,12 +219,14 @@ func (c *Client) post(ctx context.Context, path string, in, out any) error {
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	if resp.StatusCode/100 == 2 {
 		if err != nil {
-			return fmt.Errorf("%w: %w", errBodyRead, err)
+			return nil, fmt.Errorf("%w: %w", errBodyRead, err)
 		}
-		if err := json.Unmarshal(data, out); err != nil {
-			return fmt.Errorf("raghttp: resposta ilegível: %w", err)
+		if out != nil {
+			if err := json.Unmarshal(data, out); err != nil {
+				return nil, fmt.Errorf("raghttp: resposta ilegível: %w", err)
+			}
 		}
-		return nil
+		return resp.Header, nil
 	}
 	var env struct {
 		Error struct {
@@ -197,7 +237,7 @@ func (c *Client) post(ctx context.Context, path string, in, out any) error {
 	if _ = json.Unmarshal(data, &env); env.Error.Code == "" { // corpo fora do envelope (ex.: proxy no meio) ou cortado
 		env.Error.Code, env.Error.Message = "http_"+strconv.Itoa(resp.StatusCode), resp.Status
 	}
-	return gwerrors.New(env.Error.Code, "brain-router: "+env.Error.Message, resp.StatusCode, 0)
+	return nil, gwerrors.New(env.Error.Code, "brain-router: "+env.Error.Message, resp.StatusCode, 0)
 }
 
 // errBodyRead: a leitura do corpo de uma resposta 2xx falhou no meio (quase

@@ -176,9 +176,7 @@ func (t *EvaluateResponseTool) Execute(ctx context.Context, args json.RawMessage
 			}
 			return
 		}
-		if res != nil && res.EvaluationID == "" {
-			res.EvaluationID = evalID
-		}
+		res = withEvalID(res, evalID)
 		t.log.Debug("mcptools: avaliação assíncrona concluída", "evaluation_id", evalID)
 		if hasPeer {
 			_ = peer.Notify(workerCtx, MethodNotificationEvalCompleted, map[string]any{"evaluation_id": evalID, "status": "completed", "result": res})
@@ -206,10 +204,16 @@ func (t *EvaluateResponseTool) executeSync(ctx context.Context, req EvalRequest)
 		}
 		return nil, fmt.Errorf("evaluate_response: %w", err)
 	}
-	if res != nil && res.EvaluationID == "" {
-		res.EvaluationID = req.EvaluationID
+	return EvaluateResponseOutput{EvaluationID: req.EvaluationID, Accepted: true, Status: "completed", Result: withEvalID(res, req.EvaluationID)}, nil
+}
+
+func withEvalID(res *EvalResult, evalID string) *EvalResult {
+	if res == nil || res.EvaluationID != "" {
+		return res
 	}
-	return EvaluateResponseOutput{EvaluationID: req.EvaluationID, Accepted: true, Status: "completed", Result: res}, nil
+	cloned := *res
+	cloned.EvaluationID = evalID
+	return &cloned
 }
 
 func (t *EvaluateResponseTool) nextID() string {

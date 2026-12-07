@@ -173,19 +173,29 @@ func TestEvaluateResponseTool_QueueFullFailuresAndConcurrency(t *testing.T) {
 	_, err = tTool.Execute(cctx, syncArg)
 	assert.ErrorIs(t, err, context.Canceled)
 
-	// 3. Concorrência com -race
-	okTool, err := NewEvaluateResponseTool(&stubEvalClient{res: &EvalResult{OverallScore: 0.9, PassedAll: true}}, EvaluateResponseOptions{Logger: discard})
+	// 3. Concorrência com -race (async e sync compartilhando mesmo *EvalResult sem mutação)
+	sharedRes := &EvalResult{OverallScore: 0.9, PassedAll: true}
+	okTool, err := NewEvaluateResponseTool(&stubEvalClient{res: sharedRes}, EvaluateResponseOptions{Logger: discard})
 	require.NoError(t, err)
 	defer okTool.Close()
 	var wg sync.WaitGroup
 	wg.Add(16)
-	for range 16 {
-		go func() {
+	for i := range 16 {
+		go func(idx int) {
 			defer wg.Done()
-			out, e := okTool.Execute(ctx, arg)
+			payload := arg
+			if idx%2 == 0 {
+				payload = syncArg
+			}
+			out, e := okTool.Execute(ctx, payload)
 			assert.NoError(t, e)
-			assert.True(t, out.(EvaluateResponseOutput).Accepted)
-		}()
+			res := out.(EvaluateResponseOutput)
+			assert.True(t, res.Accepted)
+			if res.Result != nil {
+				assert.Equal(t, res.EvaluationID, res.Result.EvaluationID)
+			}
+		}(i)
 	}
 	wg.Wait()
+	assert.Empty(t, sharedRes.EvaluationID)
 }

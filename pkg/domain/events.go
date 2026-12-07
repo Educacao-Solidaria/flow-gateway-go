@@ -39,9 +39,26 @@ func (e *SSEEvent) Format() ([]byte, error) {
 
 // StreamChunk encapsula uma fração de texto recebida durante o streaming do LLM.
 type StreamChunk struct {
-	ID           string `json:"id"`
-	Model        string `json:"model"`
-	DeltaContent string `json:"delta_content"`
-	FinishReason string `json:"finish_reason,omitempty"`
-	IsLast       bool   `json:"is_last"`
+	ID           string          `json:"id"`
+	Model        string          `json:"model"`
+	DeltaContent string          `json:"delta_content"`
+	ToolCalls    []ToolCallDelta `json:"tool_calls,omitempty"`
+	FinishReason string          `json:"finish_reason,omitempty"`
+	IsLast       bool            `json:"is_last"`
+}
+
+// ToolCallDelta representa um fragmento incremental de tool_call no stream SSE da OpenRouter.
+type ToolCallDelta struct {
+	Index    int          `json:"index"`
+	ID       string       `json:"id,omitempty"`
+	Type     string       `json:"type,omitempty"`
+	Function FunctionCall `json:"function,omitempty"`
+}
+
+// StreamToolCall modela o evento SSE "tool_call" emitido para o cliente do gateway.
+type StreamToolCall struct {
+	Index          int    `json:"index"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	ArgumentsDelta string `json:"arguments_delta"`
 }

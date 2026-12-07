@@ -110,7 +110,8 @@ type chunk struct {
 	Model   string `json:"model"`
 	Choices []struct {
 		Delta struct {
-			Content string `json:"content"`
+			Content   string                 `json:"content"`
+			ToolCalls []domain.ToolCallDelta `json:"tool_calls"`
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
@@ -166,10 +167,10 @@ func decode(ctx context.Context, r *Reader, out chan<- domain.StreamChunk) error
 			return gwerrors.New("UPSTREAM_STREAM_ERROR", fmt.Sprintf("openrouter: %v: %s", c.Error.Code, c.Error.Message), http.StatusBadGateway, 0)
 		}
 		for _, ch := range c.Choices {
-			if ch.Delta.Content == "" && ch.FinishReason == "" {
-				continue // pedaço sem texto nem fim (ex.: o do usage)
+			if ch.Delta.Content == "" && len(ch.Delta.ToolCalls) == 0 && ch.FinishReason == "" {
+				continue // pedaço sem texto, tool_calls nem fim (ex.: o do usage)
 			}
-			sc := domain.StreamChunk{ID: c.ID, Model: c.Model, DeltaContent: ch.Delta.Content, FinishReason: ch.FinishReason, IsLast: ch.FinishReason != ""}
+			sc := domain.StreamChunk{ID: c.ID, Model: c.Model, DeltaContent: ch.Delta.Content, ToolCalls: ch.Delta.ToolCalls, FinishReason: ch.FinishReason, IsLast: ch.FinishReason != ""}
 			select {
 			case out <- sc:
 			case <-ctx.Done():

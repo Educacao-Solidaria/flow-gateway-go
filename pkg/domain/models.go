@@ -6,6 +6,7 @@ const (
 	ModelDeepSeekR1 = "deepseek/deepseek-r1"
 	ModelQwen25     = "qwen/qwen-2.5-72b-instruct"
 	ModelLlama33    = "meta-llama/llama-3.3-70b-instruct"
+	ModelClaude35   = "anthropic/claude-3.5-sonnet"
 )
 
 // Role define o papel do autor de uma mensagem no chat.

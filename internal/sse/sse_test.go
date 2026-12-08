@@ -178,3 +178,11 @@ func TestCancelStopsSendAndRead(t *testing.T) {
 		})
 	}
 }
+
+func TestDecodeToolCallsDelta(t *testing.T) {
+	got, err := decode(t, strings.NewReader("data: "+`{"id":"g1","model":"m","choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"echo","arguments":"{\"a\":"}}]}}]}`+"\n\n"+
+		"data: "+`{"id":"g1","model":"m","choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"1}"}},{"index":1,"id":"c2","type":"function","function":{"name":"rag","arguments":"{}"}}]}}]}`+"\n\n"+
+		"data: "+`{"id":"g1","model":"m","choices":[{"delta":{},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n"))
+	require.NoError(t, err)
+	assert.True(t, len(got) == 3 && got[0].ToolCalls[0].ID == "c1" && got[1].ToolCalls[0].Function.Arguments == "1}" && got[1].ToolCalls[1].Function.Name == "rag" && got[2].IsLast && got[2].FinishReason == "tool_calls")
+}

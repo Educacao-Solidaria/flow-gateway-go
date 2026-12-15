@@ -30,6 +30,12 @@ O desenvolvimento e guiado pelo roadmap de **100 PRs** no [Plane da in100tiva (G
 - **Commits:** Atomicos seguindo padrao Conventional Commits.
 - **Contract-First:** Schemas e interfaces definidos primeiro para trabalho paralelo sem bloqueios.
 
+## Documentacao
+
+- [Especificacao OpenAPI 3.1](docs/openapi.yaml)
+- [Observabilidade e Metricas](docs/observability.md)
+- [Contrato IPC v1](docs/ipc-v1.md)
+
 ## Mantenedores
 
 - **Luan Oliveira** ([@in100tiva](https://github.com/in100tiva)) — Arquiteto de Software & Tech Lead

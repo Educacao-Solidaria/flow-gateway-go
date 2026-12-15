@@ -59,3 +59,9 @@ func (t propagationTransport) RoundTrip(r *http.Request) (*http.Response, error)
 	}
 	return t.base.RoundTrip(req)
 }
+
+func (t propagationTransport) CloseIdleConnections() {
+	if c, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		c.CloseIdleConnections()
+	}
+}

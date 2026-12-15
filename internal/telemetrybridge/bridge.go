@@ -187,12 +187,13 @@ func ToSpanEvent(r tracing.RecordedSpan) domain.SpanEvent {
 		durMs = float64(r.EndUnixNano-r.StartUnixNano) / 1e6
 	}
 	return domain.SpanEvent{
-		TraceID:    r.TraceID,
-		SpanID:     r.SpanID,
-		ParentID:   r.ParentSpanID,
-		Name:       r.Name,
-		Status:     r.Status,
-		StartUnix:  int64(r.StartUnixNano / 1e6), //nolint:gosec // epoch ms cabe em int64 por séculos
+		TraceID:  r.TraceID,
+		SpanID:   r.SpanID,
+		ParentID: r.ParentSpanID,
+		Name:     r.Name,
+		Status:   r.Status,
+		// #nosec G115 -- epoch em milissegundos cabe em int64 e é limitado abaixo
+		StartUnix:  int64(min(r.StartUnixNano/1e6, 1<<63-1)),
 		DurationMs: durMs,
 		Attributes: sanitizeAttrs(r.Attributes),
 	}

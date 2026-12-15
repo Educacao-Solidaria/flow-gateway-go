@@ -65,6 +65,12 @@ func (w *Writer) Event(name string, v any) error {
 	return w.send()
 }
 
+// Progress escreve o evento SSE "progress" para o Studio TS.
+func (w *Writer) Progress(p domain.ProgressEvent) error { return w.Event("progress", p) }
+
+// Span escreve o evento SSE "span" com metadados sanitizados de execução.
+func (w *Writer) Span(s domain.SpanEvent) error { return w.Event("span", s) }
+
 func (w *Writer) send() error {
 	if _, err := w.w.Write(w.buf.Bytes()); err != nil {
 		return err

@@ -178,6 +178,25 @@ func TestWriterStreamsThroughCompressMiddleware(t *testing.T) {
 	assert.Equal(t, sse.Event{Event: "done", Data: `{"finish_reason":"stop"}`}, ev)
 }
 
+func TestWriterProgressAndSpan(t *testing.T) {
+	rec := httptest.NewRecorder()
+	w := sse.NewWriter(rec)
+	defer w.Close()
+	require.NoError(t, w.Progress(domain.ProgressEvent{Stage: "rag_retrieve", Status: "completed", Progress: 0.35}))
+	require.NoError(t, w.Span(domain.SpanEvent{TraceID: "t1", SpanID: "s1", Name: "workflow.rag", Status: "completed", DurationMs: 1.5}))
+
+	r := sse.NewReader(rec.Body, 1<<12)
+	ev1, err := r.Next()
+	require.NoError(t, err)
+	assert.Equal(t, "progress", ev1.Event)
+	assert.Contains(t, ev1.Data, `"stage":"rag_retrieve"`)
+
+	ev2, err := r.Next()
+	require.NoError(t, err)
+	assert.Equal(t, "span", ev2.Event)
+	assert.Contains(t, ev2.Data, `"name":"workflow.rag"`)
+}
+
 func BenchmarkWriterChunk(b *testing.B) {
 	w := sse.NewWriter(discard{})
 	defer w.Close()

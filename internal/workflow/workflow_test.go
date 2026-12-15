@@ -20,6 +20,7 @@ import (
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/ragadapter"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/testutil"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/tooluse"
+	"github.com/Educacao-Solidaria/flow-gateway-go/internal/uifeedback"
 	"github.com/Educacao-Solidaria/flow-gateway-go/pkg/client/cache"
 	"github.com/Educacao-Solidaria/flow-gateway-go/pkg/client/rag"
 	"github.com/Educacao-Solidaria/flow-gateway-go/pkg/domain"
@@ -296,4 +297,35 @@ func TestPostProcessMeasuresStreamTokensAndCacheHit(t *testing.T) {
 	defer mu.Unlock()
 	require.Len(t, got, 1)
 	assert.True(t, got[0].Source == postprocess.SourceUpstream && got[0].TotalTokens == 23)
+}
+
+func TestWorkflowEmitsUIFeedbackEvents(t *testing.T) {
+	memRAG := &countingRAG{InMemoryClient: rag.NewInMemoryClient()}
+	_, err := memRAG.IndexDocument(context.Background(), "doc", "conteudo secreto rag", "uri")
+	require.NoError(t, err)
+	inj, err := contextinject.New(contextinject.Options{})
+	require.NoError(t, err)
+	ad, err := ragadapter.New(memRAG, ragadapter.Options{NoBreaker: true, Injector: inj})
+	require.NoError(t, err)
+
+	w, err := New(Options{LLM: &usageFakeLLM{}, RAG: ad})
+	require.NoError(t, err)
+
+	em := uifeedback.NewEmitter(16)
+	ctx := uifeedback.WithEmitter(context.Background(), em)
+	ch, errs, err := w.StreamChatCompletion(ctx, &domain.ChatCompletionRequest{
+		Model: domain.ModelDeepSeekV3, Stream: true,
+		Messages: []domain.ChatMessage{{Role: domain.RoleUser, Content: "conteudo"}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "oi mundo", drain(t, ch, errs))
+	em.Close()
+
+	var kinds []string
+	for ev := range em.Events() {
+		kinds = append(kinds, ev.Event)
+	}
+	assert.Contains(t, kinds, "progress")
+	assert.Contains(t, kinds, "span")
+	assert.Contains(t, kinds, "metadata")
 }

@@ -63,3 +63,37 @@ type StreamToolCall struct {
 	Name           string `json:"name"`
 	ArgumentsDelta string `json:"arguments_delta"`
 }
+
+// ProgressEvent modela o evento SSE "progress" emitido para o Studio TS.
+type ProgressEvent struct {
+	Stage      string  `json:"stage"`
+	Status     string  `json:"status"`
+	Message    string  `json:"message,omitempty"`
+	Progress   float64 `json:"progress,omitempty"`
+	DurationMs float64 `json:"duration_ms,omitempty"`
+	TraceID    string  `json:"trace_id,omitempty"`
+	SpanID     string  `json:"span_id,omitempty"`
+}
+
+// SpanEvent modela o evento SSE "span" com telemetria sanitizada de estágio.
+type SpanEvent struct {
+	TraceID    string            `json:"trace_id"`
+	SpanID     string            `json:"span_id"`
+	ParentID   string            `json:"parent_id,omitempty"`
+	Name       string            `json:"name"`
+	Status     string            `json:"status"`
+	StartUnix  int64             `json:"start_unix_ms"`
+	DurationMs float64           `json:"duration_ms"`
+	Attributes map[string]string `json:"attributes,omitempty"`
+}
+
+// StreamMetadata modela o evento SSE "metadata" alinhado ao StreamMetadataSchema do Studio TS.
+type StreamMetadata struct {
+	TTFTMs           float64 `json:"ttft_ms"`
+	TotalDurationMs  float64 `json:"total_duration_ms"`
+	PromptTokens     int     `json:"prompt_tokens"`
+	CompletionTokens int     `json:"completion_tokens"`
+	TotalTokens      int     `json:"total_tokens"`
+	Cached           bool    `json:"cached"`
+	Model            string  `json:"model"`
+}

@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/metrics"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/resilience"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/router"
+	"github.com/Educacao-Solidaria/flow-gateway-go/internal/tracing"
 	"github.com/Educacao-Solidaria/flow-gateway-go/pkg/domain"
 	gwerrors "github.com/Educacao-Solidaria/flow-gateway-go/pkg/errors"
 	"github.com/Educacao-Solidaria/flow-gateway-go/pkg/jsonrpc"
@@ -44,6 +46,7 @@ type (
 		Timeouts       resilience.Timeouts
 		Router         router.Selector // *router.Engine ou *router.Reloadable (rotas recarregáveis)
 		Metrics        *metrics.Gateway
+		Tracer         *tracing.Provider
 		Logger         *slog.Logger
 		OnFallback     func(context.Context, Event)
 	}
@@ -125,7 +128,12 @@ func (c *Client) ResolveModels(ctx context.Context, req *domain.ChatCompletionRe
 
 // CreateChatCompletion executa a chamada síncrona alternando modelos em 5xx, 429 ou timeout.
 func (c *Client) CreateChatCompletion(ctx context.Context, req *domain.ChatCompletionRequest) (*domain.ChatCompletionResponse, error) {
-	return cascade(c, ctx, req, false, func(actx context.Context, own *domain.ChatCompletionRequest, start time.Time, stop func() bool, cancel context.CancelCauseFunc, report func(error)) (*domain.ChatCompletionResponse, error) {
+	var sp *tracing.Span
+	if tr := cmp.Or(c.opts.Tracer, tracing.ProviderFromContext(ctx)); tr != nil && req != nil {
+		ctx, sp = tr.Start(ctx, "openrouter.chat", tracing.KindClient)
+		sp.SetAttributes(map[string]string{"llm.model": req.Model, "llm.stream": "false"})
+	}
+	resp, err := cascade(c, ctx, req, false, func(actx context.Context, own *domain.ChatCompletionRequest, start time.Time, stop func() bool, cancel context.CancelCauseFunc, report func(error)) (*domain.ChatCompletionResponse, error) {
 		resp, err := c.next.CreateChatCompletion(actx, own)
 		stop()
 		cancel(nil)
@@ -139,16 +147,33 @@ func (c *Client) CreateChatCompletion(ctx context.Context, req *domain.ChatCompl
 			if resp.Usage != nil && c.opts.Metrics != nil {
 				c.opts.Metrics.LLMTokens(served, resp.Usage.PromptTokens, resp.Usage.CompletionTokens)
 			}
+			sp.SetAttribute("llm.served_model", served)
+			if resp.Usage != nil {
+				sp.SetAttributes(map[string]string{
+					"llm.prompt_tokens": strconv.Itoa(resp.Usage.PromptTokens), "llm.completion_tokens": strconv.Itoa(resp.Usage.CompletionTokens),
+					"llm.total_tokens": strconv.Itoa(resp.Usage.TotalTokens),
+				})
+			}
 		}
 		report(nil)
 		c.observe(own.Model, false, c.now().Sub(start))
 		c.recordLLM(served, nil)
 		return resp, nil
 	})
+	if err != nil {
+		sp.RecordError(err)
+	}
+	sp.End()
+	return resp, err
 }
 
 // StreamChatCompletion alterna entre modelos apenas antes do primeiro chunk entregue ao chamador.
 func (c *Client) StreamChatCompletion(ctx context.Context, req *domain.ChatCompletionRequest) (<-chan domain.StreamChunk, <-chan error, error) {
+	var sp *tracing.Span
+	if tr := cmp.Or(c.opts.Tracer, tracing.ProviderFromContext(ctx)); tr != nil && req != nil {
+		ctx, sp = tr.Start(ctx, "openrouter.chat", tracing.KindClient)
+		sp.SetAttributes(map[string]string{"llm.model": req.Model, "llm.stream": "true"})
+	}
 	p, err := cascade(c, ctx, req, true, func(actx context.Context, own *domain.ChatCompletionRequest, start time.Time, stop func() bool, cancel context.CancelCauseFunc, report func(error)) (streamPair, error) {
 		chunks, errs, err := c.next.StreamChatCompletion(actx, own)
 		if err == nil {
@@ -174,7 +199,11 @@ func (c *Client) StreamChatCompletion(ctx context.Context, req *domain.ChatCompl
 				if got && c.opts.Metrics != nil {
 					c.opts.Metrics.ObserveTTFT(served, took)
 				}
-				return c.forward(ctx, func() { cancel(nil) }, own.Model, served, got, first, chunks, errs), nil
+				sp.SetAttributes(map[string]string{
+					"llm.served_model": served,
+					"llm.ttft_ms":      strconv.FormatFloat(float64(took.Microseconds())/1000.0, 'f', 2, 64),
+				})
+				return c.forward(ctx, sp, func() { cancel(nil) }, own.Model, served, got, first, chunks, errs), nil
 			}
 			if err == nil && ctx.Err() == nil && actx.Err() == nil {
 				cancel(errAttemptTimeout)
@@ -185,6 +214,10 @@ func (c *Client) StreamChatCompletion(ctx context.Context, req *domain.ChatCompl
 		cancel(nil)
 		return streamPair{}, err
 	})
+	if err != nil {
+		sp.RecordError(err)
+		sp.End()
+	}
 	return p.c, p.e, err
 }
 
@@ -236,22 +269,35 @@ func ShouldFallback(err error) bool {
 		(errors.As(err, &ge) && (ge.HTTPStatus == http.StatusRequestTimeout || ge.HTTPStatus == http.StatusTooManyRequests || ge.HTTPStatus >= http.StatusInternalServerError)))
 }
 
-func (c *Client) forward(ctx context.Context, done func(), fbModel, served string, got bool, first domain.StreamChunk, in <-chan domain.StreamChunk, inErr <-chan error) streamPair {
+func (c *Client) forward(ctx context.Context, sp *tracing.Span, done func(), fbModel, served string, got bool, first domain.StreamChunk, in <-chan domain.StreamChunk, inErr <-chan error) streamPair {
 	out, outErr := make(chan domain.StreamChunk), make(chan error, 1)
 	go func() {
 		var finalErr error
 		var usage *domain.Usage
+		var finish string
 		defer func() {
 			done()
-			close(out)
-			close(outErr)
 			c.recordLLM(served, finalErr)
 			if finalErr == nil && usage != nil && c.opts.Metrics != nil {
 				c.opts.Metrics.LLMTokens(served, usage.PromptTokens, usage.CompletionTokens)
 			}
+			if finish != "" {
+				sp.SetAttribute("llm.finish_reason", finish)
+			}
+			if usage != nil {
+				sp.SetAttributes(map[string]string{
+					"llm.prompt_tokens": strconv.Itoa(usage.PromptTokens), "llm.completion_tokens": strconv.Itoa(usage.CompletionTokens),
+					"llm.total_tokens": strconv.Itoa(usage.TotalTokens),
+				})
+			}
+			sp.RecordError(finalErr)
+			sp.End()
+			close(out)
+			close(outErr)
 		}()
 		for ch, ok := first, got; ok; ch, ok = <-in {
 			ch.Model = cmp.Or(ch.Model, fbModel)
+			finish = cmp.Or(ch.FinishReason, finish)
 			if ch.Usage != nil {
 				usage = ch.Usage
 			}

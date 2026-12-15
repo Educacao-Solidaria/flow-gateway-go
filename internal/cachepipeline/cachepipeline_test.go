@@ -16,6 +16,7 @@ import (
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/pipeline"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/sanitizer"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/testutil"
+	"github.com/Educacao-Solidaria/flow-gateway-go/internal/tracing"
 	"github.com/Educacao-Solidaria/flow-gateway-go/pkg/client/cache"
 	"github.com/Educacao-Solidaria/flow-gateway-go/pkg/domain"
 	gwerrors "github.com/Educacao-Solidaria/flow-gateway-go/pkg/errors"
@@ -170,4 +171,22 @@ func TestPreLookupShortCircuitMiddlewareAndStreamingWriter(t *testing.T) {
 	require.NoError(t, gwMetrics.WriteText(&mbuf))
 	assert.Contains(t, mbuf.String(), `flow_gateway_cache_lookups_total{result="hit"} 3`)
 	assert.Contains(t, mbuf.String(), `flow_gateway_cache_lookups_total{result="miss"} 2`)
+}
+
+func TestCacheLookupRecordsDetailedSpan(t *testing.T) {
+	exp := &tracing.InMemoryExporter{}
+	tp, err := tracing.NewProvider(tracing.Config{BatchSize: 4, FlushInterval: 10 * time.Millisecond, Exporter: exp})
+	require.NoError(t, err)
+	mem := cache.NewInMemoryClient()
+	require.NoError(t, mem.Store(context.Background(), "oi", "ola", []float32{1, 0}, 60))
+	cp, err := New(&countUpstream{}, Options{Client: mem, Embedder: stubEmbed{"oi": {1, 0}}, Tracer: tp})
+	require.NoError(t, err)
+	_, err = cp.CreateChatCompletion(context.Background(), &domain.ChatCompletionRequest{
+		Model: domain.ModelDeepSeekV3, Messages: []domain.ChatMessage{{Role: domain.RoleUser, Content: "oi"}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, tp.Shutdown(context.Background()))
+	spans := exp.Spans()
+	require.Len(t, spans, 1)
+	assert.True(t, spans[0].Name == "cache.lookup" && spans[0].Attributes["cache.hit"] == "true" && spans[0].Attributes["cache.embedding_dim"] == "2")
 }

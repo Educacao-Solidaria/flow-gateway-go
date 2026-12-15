@@ -21,6 +21,7 @@ import (
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/cachewriter"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/metrics"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/pipeline"
+	"github.com/Educacao-Solidaria/flow-gateway-go/internal/tracing"
 	"github.com/Educacao-Solidaria/flow-gateway-go/pkg/client/cache"
 	"github.com/Educacao-Solidaria/flow-gateway-go/pkg/domain"
 	gwerrors "github.com/Educacao-Solidaria/flow-gateway-go/pkg/errors"
@@ -47,6 +48,7 @@ type (
 		SkipWithTools, StrictThreshold, ScopeByTenant bool
 		StoreSyncOnMiss                               bool
 		Metrics                                       *metrics.Gateway
+		Tracer                                        *tracing.Provider
 		Logger                                        *slog.Logger
 	}
 	Pipeline struct {
@@ -215,15 +217,25 @@ func (p *Pipeline) PreInterceptor() pipeline.PreInterceptor {
 		if cc.Metadata == nil {
 			cc.Metadata = make(map[string]any, 6)
 		}
+		var sp *tracing.Span
+		if tr := cmp.Or(p.opts.Tracer, tracing.ProviderFromContext(ctx)); tr != nil {
+			ctx, sp = tr.Start(ctx, "cache.lookup", tracing.KindClient)
+		}
 		if bypassLookup, bypassStore, reason := p.ShouldBypass(ctx, cc.Request); bypassLookup {
 			cc.BypassCache = bypassStore
 			cc.SetMeta("cache_hit", false)
 			cc.SetMeta("cache_status", "BYPASS")
 			cc.SetMeta("cache_bypass_reason", reason)
+			sp.SetAttributes(map[string]string{"cache.status": "bypass", "cache.bypass_reason": reason})
+			sp.End()
 			return nil
 		} else if th, err := p.ResolveThreshold(ctx, cc.Request); err != nil {
+			sp.RecordError(err)
+			sp.End()
 			return err
 		} else if prompt, err := cacheadapter.ExtractPrompt(cc.Request, p.opts.ScopeByTenant); err != nil {
+			sp.RecordError(err)
+			sp.End()
 			return err
 		} else {
 			var emb []float32
@@ -236,16 +248,32 @@ func (p *Pipeline) PreInterceptor() pipeline.PreInterceptor {
 			}
 			res, lerr := p.adapter.Lookup(ctx, prompt, emb, th)
 			if lerr != nil {
+				sp.RecordError(lerr)
+				sp.End()
 				return lerr
 			}
 			hit := res != nil && res.Hit && (!p.opts.StrictThreshold || res.Score >= th)
 			cc.CacheHit = hit
 			cc.SetMeta("cache_hit", hit)
 			cc.SetMeta("cache_threshold", th)
+			status := "miss"
+			if hit {
+				status = "hit"
+			}
+			sp.SetAttributes(map[string]string{
+				"cache.status": status, "cache.hit": strconv.FormatBool(hit),
+				"cache.threshold":     strconv.FormatFloat(float64(th), 'f', 4, 32),
+				"cache.embedding_dim": strconv.Itoa(len(emb)),
+			})
 			if res != nil {
 				cc.SetMeta("cache_score", res.Score)
 				cc.SetMeta("cache_latency_micros", res.LatencyMicros)
+				sp.SetAttributes(map[string]string{
+					"cache.score":          strconv.FormatFloat(float64(res.Score), 'f', 4, 32),
+					"cache.latency_micros": strconv.FormatInt(res.LatencyMicros, 10),
+				})
 			}
+			sp.End()
 			if mc, ok := ctx.Value(captureKey{}).(*missCapture); ok && mc != nil {
 				mc.hit, mc.storeAllowed, mc.prompt, mc.emb = hit, !bypassStore, prompt, emb
 			}

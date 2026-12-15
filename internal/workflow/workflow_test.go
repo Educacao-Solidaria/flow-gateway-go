@@ -333,14 +333,28 @@ func TestWorkflowEmitsUIFeedbackEvents(t *testing.T) {
 
 func TestWorkflowTracerRecordsSanitizedSpans(t *testing.T) {
 	exp := &tracing.InMemoryExporter{}
-	tp, err := tracing.NewProvider(tracing.Config{ServiceName: "gw", BatchSize: 4, FlushInterval: 10 * time.Millisecond, Exporter: exp})
+	tp, err := tracing.NewProvider(tracing.Config{ServiceName: "gw", BatchSize: 8, FlushInterval: 10 * time.Millisecond, Exporter: exp})
 	require.NoError(t, err)
-	w, err := New(Options{LLM: &fakeLLM{}, Tracer: tp})
+	memRAG := rag.NewInMemoryClient()
+	_, err = memRAG.IndexDocument(context.Background(), "doc", "matricula", "uri")
 	require.NoError(t, err)
-	_, err = w.Run(context.Background(), userReq("prompt secreto"))
+	ad, err := ragadapter.New(memRAG, ragadapter.Options{NoBreaker: true})
+	require.NoError(t, err)
+	w, err := New(Options{
+		LLM: &fakeLLM{}, RAG: ad, Tracer: tp,
+		Cache:    &cachepipeline.Options{Client: cache.NewInMemoryClient(), StoreSyncOnMiss: true},
+		Fallback: &fallback.Options{},
+	})
+	require.NoError(t, err)
+	_, err = w.Run(context.Background(), userReq("matricula"))
 	require.NoError(t, err)
 	require.NoError(t, tp.Shutdown(context.Background()))
 	spans := exp.Spans()
-	require.Len(t, spans, 1)
-	assert.True(t, spans[0].Name == "workflow.run" && spans[0].Attributes["workflow.route"] == string(RouteLLM))
+	require.Len(t, spans, 4)
+	var names []string
+	for _, s := range spans {
+		names = append(names, s.Name)
+		assert.Equal(t, spans[0].TraceID, s.TraceID)
+	}
+	assert.ElementsMatch(t, []string{"workflow.run", "cache.lookup", "rag.search", "openrouter.chat"}, names)
 }

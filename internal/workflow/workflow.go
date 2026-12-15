@@ -215,7 +215,7 @@ func (w *Workflow) Run(ctx context.Context, req *domain.ChatCompletionRequest) (
 	ctx, rec, start := w.begin(ctx)
 	var sp *tracing.Span
 	if w.tracer != nil {
-		ctx, sp = w.tracer.Start(ctx, "workflow.run")
+		ctx, sp = w.tracer.Start(tracing.WithProvider(ctx, w.tracer), "workflow.run")
 	}
 	resp, err := w.outer.CreateChatCompletion(ctx, req)
 	if err != nil {
@@ -244,7 +244,7 @@ func (w *Workflow) StreamChatCompletion(ctx context.Context, req *domain.ChatCom
 	ctx, rec, start := w.begin(ctx)
 	var sp *tracing.Span
 	if w.tracer != nil {
-		ctx, sp = w.tracer.Start(ctx, "workflow.stream")
+		ctx, sp = w.tracer.Start(tracing.WithProvider(ctx, w.tracer), "workflow.stream")
 	}
 	ch, errs, err := w.outer.StreamChatCompletion(ctx, req)
 	if err != nil {

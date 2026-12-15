@@ -192,7 +192,7 @@ func ToSpanEvent(r tracing.RecordedSpan) domain.SpanEvent {
 		ParentID: r.ParentSpanID,
 		Name:     r.Name,
 		Status:   r.Status,
-		// #nosec G115 -- epoch em milissegundos cabe em int64 e é limitado abaixo
+		// #nosec G115 -- epoch em milissegundos cabe em int64 e é limitado abaixo; revisar em 2027-06-01
 		StartUnix:  int64(min(r.StartUnixNano/1e6, 1<<63-1)),
 		DurationMs: durMs,
 		Attributes: sanitizeAttrs(r.Attributes),

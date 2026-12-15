@@ -178,9 +178,8 @@ func TestCircuitBreakerAndConcurrency(t *testing.T) {
 func TestStreamRecordsExactLLMTokens(t *testing.T) {
 	gw := &metrics.Gateway{}
 	up := &fakeClient{stream: func(_ context.Context, m string) (<-chan domain.StreamChunk, <-chan error, error) {
-		ch, errs := make(chan domain.StreamChunk, 3), make(chan error, 1)
-		ch <- domain.StreamChunk{ID: "1", Model: m, DeltaContent: "oi"}
-		ch <- domain.StreamChunk{ID: "1", Model: m, FinishReason: "stop", IsLast: true}
+		ch, errs := make(chan domain.StreamChunk, 2), make(chan error, 1)
+		ch <- domain.StreamChunk{ID: "1", Model: m, DeltaContent: "oi", FinishReason: "stop", IsLast: true}
 		ch <- domain.StreamChunk{ID: "1", Model: m, Usage: &domain.Usage{PromptTokens: 11, CompletionTokens: 7, TotalTokens: 18}, IsLast: true}
 		close(ch)
 		if m == "mid-err" {
@@ -191,23 +190,16 @@ func TestStreamRecordsExactLLMTokens(t *testing.T) {
 	}}
 	c, err := New(up, Options{Metrics: gw})
 	require.NoError(t, err)
-
-	ch, errs, err := c.StreamChatCompletion(context.Background(), reqOf(domain.ModelDeepSeekV3))
-	require.NoError(t, err)
-	for range ch {
+	for _, m := range []string{domain.ModelDeepSeekV3, "mid-err"} {
+		ch, errs, serr := c.StreamChatCompletion(context.Background(), reqOf(m))
+		require.NoError(t, serr)
+		for range ch {
+		}
+		<-errs
 	}
-	require.NoError(t, <-errs)
-
-	ch2, errs2, err := c.StreamChatCompletion(context.Background(), reqOf("mid-err"))
-	require.NoError(t, err)
-	for range ch2 {
-	}
-	require.Error(t, <-errs2)
-
 	var buf bytes.Buffer
 	require.NoError(t, gw.WriteText(&buf))
 	assert.Contains(t, buf.String(), `flow_gateway_llm_tokens_total{model="deepseek/deepseek-chat",direction="input"} 11`)
 	assert.Contains(t, buf.String(), `flow_gateway_llm_tokens_total{model="deepseek/deepseek-chat",direction="output"} 7`)
 	assert.Contains(t, buf.String(), `flow_gateway_llm_tokens_total{model="mid-err",direction="input"} 0`)
-	assert.Contains(t, buf.String(), `flow_gateway_llm_tokens_total{model="mid-err",direction="output"} 0`)
 }

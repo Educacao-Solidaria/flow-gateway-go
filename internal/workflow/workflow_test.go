@@ -255,9 +255,8 @@ func TestConcurrentRunsKeepIndependentTraces(t *testing.T) {
 type usageFakeLLM struct{ fakeLLM }
 
 func (u *usageFakeLLM) StreamChatCompletion(_ context.Context, req *domain.ChatCompletionRequest) (<-chan domain.StreamChunk, <-chan error, error) {
-	ch, errs := make(chan domain.StreamChunk, 3), make(chan error, 1)
-	ch <- domain.StreamChunk{ID: "u1", Model: req.Model, DeltaContent: "oi "}
-	ch <- domain.StreamChunk{ID: "u1", Model: req.Model, DeltaContent: "mundo", FinishReason: "stop", IsLast: true}
+	ch, errs := make(chan domain.StreamChunk, 2), make(chan error, 1)
+	ch <- domain.StreamChunk{ID: "u1", Model: req.Model, DeltaContent: "oi mundo", FinishReason: "stop", IsLast: true}
 	ch <- domain.StreamChunk{ID: "u1", Model: req.Model, Usage: &domain.Usage{PromptTokens: 15, CompletionTokens: 8, TotalTokens: 23}, IsLast: true}
 	close(ch)
 	close(errs)
@@ -275,39 +274,26 @@ func TestPostProcessMeasuresStreamTokensAndCacheHit(t *testing.T) {
 	var mu sync.Mutex
 	var got []postprocess.TokenReport
 	w, err := New(Options{
-		LLM:   &usageFakeLLM{},
-		Cache: &cachepipeline.Options{Client: memCache, Writer: writer},
-		PostProcess: &postprocess.Options{
-			OnReport: func(_ context.Context, r postprocess.TokenReport) {
-				mu.Lock()
-				got = append(got, r)
-				mu.Unlock()
-			},
-		},
+		LLM: &usageFakeLLM{}, Cache: &cachepipeline.Options{Client: memCache, Writer: writer},
+		PostProcess: &postprocess.Options{OnReport: func(_ context.Context, r postprocess.TokenReport) {
+			mu.Lock()
+			got = append(got, r)
+			mu.Unlock()
+		}},
 	})
 	require.NoError(t, err)
-
-	req := &domain.ChatCompletionRequest{
-		Model:    domain.ModelDeepSeekV3,
-		Stream:   true,
-		Messages: []domain.ChatMessage{{Role: domain.RoleUser, Content: "olá"}},
-	}
+	req := &domain.ChatCompletionRequest{Model: domain.ModelDeepSeekV3, Stream: true, Messages: []domain.ChatMessage{{Role: domain.RoleUser, Content: "olá"}}}
 	ch, errs, err := w.StreamChatCompletion(context.Background(), req)
 	require.NoError(t, err)
 	assert.Equal(t, "oi mundo", drain(t, ch, errs))
-
 	for deadline := time.Now().Add(5 * time.Second); writer.Stats().Stored < 1; time.Sleep(time.Millisecond) {
 		require.True(t, time.Now().Before(deadline), "cachewriter não gravou")
 	}
-
-	// Segunda chamada vem do cache sem acionar LLM nem somar tokens.
 	ch2, errs2, err := w.StreamChatCompletion(context.Background(), req)
 	require.NoError(t, err)
 	assert.Equal(t, "oi mundo", drain(t, ch2, errs2))
-
 	mu.Lock()
 	defer mu.Unlock()
 	require.Len(t, got, 1)
-	assert.Equal(t, postprocess.SourceUpstream, got[0].Source)
-	assert.Equal(t, 23, got[0].TotalTokens)
+	assert.True(t, got[0].Source == postprocess.SourceUpstream && got[0].TotalTokens == 23)
 }

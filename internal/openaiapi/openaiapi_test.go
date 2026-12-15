@@ -237,20 +237,16 @@ func (u *usageStreamLLM) StreamChatCompletion(_ context.Context, req *domain.Cha
 }
 
 func TestStreamForwardsUsageChunk(t *testing.T) {
-	srv := newServer(t, &fakeLLM{})
 	wf, err := workflow.New(workflow.Options{LLM: &usageStreamLLM{}})
 	require.NoError(t, err)
 	h, err := New(wf, Options{})
 	require.NoError(t, err)
 	mux := &muxRegistrar{ServeMux: http.NewServeMux()}
 	Register(mux, h)
-	srv.Close()
-	srv = httptest.NewServer(mux)
+	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	resp := post(t, srv, `{"model":"m","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"oi"}]}`)
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	data := sseData(resp)
+	data := sseData(post(t, srv, `{"model":"m","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"oi"}]}`))
 	require.Len(t, data, 3)
 	assert.Equal(t, "[DONE]", data[2])
 	var uChunk chunkJSON

@@ -42,7 +42,7 @@ type (
 		AttemptTimeout time.Duration
 		Gate           resilience.Gate
 		Timeouts       resilience.Timeouts
-		Router         *router.Engine
+		Router         router.Selector // *router.Engine ou *router.Reloadable (rotas recarregáveis)
 		Metrics        *metrics.Gateway
 		Logger         *slog.Logger
 		OnFallback     func(context.Context, Event)

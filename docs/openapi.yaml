@@ -1,0 +1,370 @@
+openapi: 3.1.0
+info:
+  title: Flow Gateway Go API
+  version: 1.0.0
+  description: >
+    Especificação OpenAPI 3.1.0 dos endpoints HTTP, SSE, administrativos,
+    observabilidade e WebSocket MCP do Flow Gateway Go.
+servers:
+  - url: http://localhost:8080
+    description: Gateway local (desenvolvimento / compose)
+tags:
+  - name: Health
+  - name: Observability
+  - name: Chat
+  - name: Admin
+  - name: MCP
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: Token/API key de tenant com escopos (ex. chat:write, admin:routes).
+    BasicAuth:
+      type: http
+      scheme: basic
+      description: Credenciais administrativas para exposição do /metrics.
+  parameters:
+    XRequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      schema:
+        type: string
+        maxLength: 128
+        pattern: '^[A-Za-z0-9._:-]{1,128}$'
+    Traceparent:
+      name: traceparent
+      in: header
+      required: false
+      schema:
+        type: string
+        pattern: '^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$'
+    Tracestate:
+      name: tracestate
+      in: header
+      required: false
+      schema:
+        type: string
+        maxLength: 512
+    CacheControl:
+      name: Cache-Control
+      in: header
+      required: false
+      schema:
+        type: string
+      description: Suporta diretivas no-cache e no-store.
+    XCacheThreshold:
+      name: X-Cache-Threshold
+      in: header
+      required: false
+      schema:
+        type: number
+        minimum: 0
+        maximum: 1
+  schemas:
+    HealthStatus:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [ok, degraded, fail] }
+        checks: { type: object, additionalProperties: { type: string } }
+    ChatMessage:
+      type: object
+      required: [role, content]
+      properties:
+        role: { type: string, enum: [system, user, assistant, tool] }
+        content: { type: string }
+        name: { type: string }
+        tool_call_id: { type: string }
+        tool_calls:
+          type: array
+          items:
+            type: object
+            required: [id, type, function]
+            properties:
+              id: { type: string }
+              type: { type: string, const: function }
+              function:
+                type: object
+                required: [name, arguments]
+                properties:
+                  name: { type: string }
+                  arguments: { type: string }
+    StreamOptions:
+      type: object
+      properties:
+        include_usage: { type: boolean }
+    ToolDefinition:
+      type: object
+      required: [type, function]
+      properties:
+        type: { type: string, const: function }
+        function:
+          type: object
+          required: [name]
+          properties:
+            name: { type: string }
+            description: { type: string }
+            parameters: { type: object }
+    Usage:
+      type: object
+      required: [prompt_tokens, completion_tokens, total_tokens]
+      properties:
+        prompt_tokens: { type: integer, minimum: 0 }
+        completion_tokens: { type: integer, minimum: 0 }
+        total_tokens: { type: integer, minimum: 0 }
+    ChatCompletionRequest:
+      type: object
+      required: [model, messages]
+      properties:
+        model: { type: string, minLength: 1 }
+        messages:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/ChatMessage' }
+        stream: { type: boolean }
+        stream_options: { $ref: '#/components/schemas/StreamOptions' }
+        temperature: { type: number, minimum: 0, maximum: 2 }
+        max_tokens: { type: integer, minimum: 1 }
+        tools:
+          type: array
+          items: { $ref: '#/components/schemas/ToolDefinition' }
+        tenant_id: { type: string }
+    ChatCompletionResponse:
+      type: object
+      required: [id, object, created, model, choices]
+      properties:
+        id: { type: string }
+        object: { type: string, const: chat.completion }
+        created: { type: integer }
+        model: { type: string }
+        choices:
+          type: array
+          items:
+            type: object
+            properties:
+              index: { type: integer }
+              message: { $ref: '#/components/schemas/ChatMessage' }
+              finish_reason: { type: string }
+        usage: { $ref: '#/components/schemas/Usage' }
+    StreamChunk:
+      type: object
+      required: [id, model, delta_content, is_last]
+      properties:
+        id: { type: string }
+        model: { type: string }
+        delta_content: { type: string }
+        finish_reason: { type: string }
+        is_last: { type: boolean }
+        usage: { $ref: '#/components/schemas/Usage' }
+    OpenAIErrorBody:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [message, type]
+          properties:
+            message: { type: string }
+            type: { type: string }
+            param: { type: [string, "null"] }
+            code: { type: string }
+    ModelProfile:
+      type: object
+      required: [id, context_window, input_cost_per_1m, output_cost_per_1m, base_latency_ms]
+      properties:
+        id: { type: string }
+        tier: { type: string }
+        context_window: { type: integer }
+        input_cost_per_1m: { type: number }
+        output_cost_per_1m: { type: number }
+        base_latency_ms: { type: number }
+        min_complexity: { type: number }
+        supports_tools: { type: boolean }
+    RouteTable:
+      type: object
+      required: [policy, profiles]
+      properties:
+        version: { type: integer }
+        policy: { type: string }
+        profiles:
+          type: array
+          items: { $ref: '#/components/schemas/ModelProfile' }
+    SpanEvent:
+      type: object
+      required: [trace_id, span_id, name, status, start_unix_ms, duration_ms]
+      properties:
+        trace_id: { type: string }
+        span_id: { type: string }
+        parent_id: { type: string }
+        name: { type: string }
+        status: { type: string }
+        start_unix_ms: { type: integer }
+        duration_ms: { type: number }
+        attributes: { type: object, additionalProperties: { type: string } }
+paths:
+  /livez:
+    get:
+      tags: [Health]
+      summary: Probe de liveness do processo
+      responses:
+        "200":
+          description: Processo ativo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealthStatus' }
+  /healthz:
+    get:
+      tags: [Health]
+      summary: Probe de readiness das dependências
+      responses:
+        "200":
+          description: Dependências saudáveis
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealthStatus' }
+        "503":
+          description: Dependência indisponível
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealthStatus' }
+  /metrics:
+    get:
+      tags: [Observability]
+      summary: Métricas Prometheus no formato texto 0.0.4
+      security: [{ BasicAuth: [] }]
+      responses:
+        "200":
+          description: Métricas exportadas
+          content:
+            text/plain:
+              schema: { type: string }
+        "401":
+          description: Credenciais ausentes ou inválidas
+        "404":
+          description: Rota desabilitada quando BasicAuth não configurado
+  /v1/chat/completions:
+    post:
+      tags: [Chat]
+      summary: Chat completions compatível com OpenAI (síncrono ou SSE)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/Traceparent'
+        - $ref: '#/components/parameters/Tracestate'
+        - $ref: '#/components/parameters/CacheControl'
+        - $ref: '#/components/parameters/XCacheThreshold'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatCompletionRequest' }
+      responses:
+        "200":
+          description: Resposta síncrona JSON ou stream SSE (text/event-stream)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatCompletionResponse' }
+            text/event-stream:
+              schema: { $ref: '#/components/schemas/StreamChunk' }
+        "400":
+          description: Payload ou cabeçalho inválido
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OpenAIErrorBody' }
+        "401":
+          description: Token ausente ou inválido
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OpenAIErrorBody' }
+        "403":
+          description: Escopo ou modelo não permitido para o tenant
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OpenAIErrorBody' }
+        "413":
+          description: Corpo da requisição excede o limite
+        "415":
+          description: Content-Type não suportado
+        "429":
+          description: Rate limit excedido
+        "502":
+          description: Falha no provedor upstream
+  /admin/routes:
+    get:
+      tags: [Admin]
+      summary: Retorna a tabela de rotas ativa (requer escopo admin:routes)
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200":
+          description: Tabela ativa
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RouteTable' }
+        "401": { description: Não autenticado }
+        "403": { description: Escopo admin:routes ausente }
+    put:
+      tags: [Admin]
+      summary: Atualiza atomicamente a tabela de rotas em memória (requer escopo admin:routes)
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RouteTable' }
+      responses:
+        "200":
+          description: Tabela atualizada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RouteTable' }
+        "400": { description: Tabela inválida }
+        "401": { description: Não autenticado }
+        "403": { description: Escopo admin:routes ausente }
+  /admin/routes/reload:
+    post:
+      tags: [Admin]
+      summary: Recarrega a tabela de rotas da fonte configurada (requer escopo admin:routes)
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200":
+          description: Tabela recarregada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RouteTable' }
+        "401": { description: Não autenticado }
+        "403": { description: Escopo admin:routes ausente }
+        "501": { description: Source não configurada }
+  /mcp/ws:
+    get:
+      tags: [MCP]
+      summary: Upgrade WebSocket do servidor MCP JSON-RPC 2.0 (subprotocolo mcp)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/Traceparent'
+        - $ref: '#/components/parameters/Tracestate'
+      responses:
+        "101": { description: Switching Protocols para WebSocket mcp }
+        "400": { description: Subprotocolo mcp ausente }
+        "401": { description: Não autenticado }
+        "503": { description: Servidor encerrando }
+  /telemetry/spans:
+    get:
+      tags: [Observability]
+      summary: Stream SSE de eventos span sanitizados para o Studio TS
+      parameters:
+        - name: trace_id
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{32}$'
+      responses:
+        "200":
+          description: Stream SSE com eventos span
+          content:
+            text/event-stream:
+              schema: { $ref: '#/components/schemas/SpanEvent' }
+        "400": { description: trace_id inválido }

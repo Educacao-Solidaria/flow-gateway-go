@@ -26,6 +26,7 @@ import (
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/postprocess"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/ragadapter"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/tooluse"
+	"github.com/Educacao-Solidaria/flow-gateway-go/internal/tracing"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/uifeedback"
 	"github.com/Educacao-Solidaria/flow-gateway-go/pkg/domain"
 	"github.com/Educacao-Solidaria/flow-gateway-go/pkg/openrouter"
@@ -54,6 +55,7 @@ type (
 		Fallback    *fallback.Options
 		ToolUse     *tooluse.Options
 		PostProcess *postprocess.Options
+		Tracer      *tracing.Provider
 		Logger      *slog.Logger
 		// OnTrace é chamado (de forma síncrona) quando a rota é decidida/concluída.
 		OnTrace func(context.Context, Trace)
@@ -77,6 +79,7 @@ type (
 		outer   openrouter.Client
 		cache   *cachepipeline.Pipeline
 		ragOn   bool
+		tracer  *tracing.Provider
 		log     *slog.Logger
 		onTrace func(context.Context, Trace)
 	}
@@ -164,7 +167,7 @@ func New(opts Options) (*Workflow, error) {
 	if err != nil {
 		return nil, err
 	}
-	w := &Workflow{outer: inner, ragOn: opts.RAG != nil, log: log, onTrace: opts.OnTrace}
+	w := &Workflow{outer: inner, ragOn: opts.RAG != nil, tracer: opts.Tracer, log: log, onTrace: opts.OnTrace}
 	if opts.Cache != nil {
 		co := *opts.Cache
 		co.Logger = cmp.Or(co.Logger, log)
@@ -210,11 +213,19 @@ func (w *Workflow) HTTPMiddleware() func(http.Handler) http.Handler {
 // Run executa a requisição de forma síncrona e devolve resposta e trace.
 func (w *Workflow) Run(ctx context.Context, req *domain.ChatCompletionRequest) (*Result, error) {
 	ctx, rec, start := w.begin(ctx)
+	var sp *tracing.Span
+	if w.tracer != nil {
+		ctx, sp = w.tracer.Start(ctx, "workflow.run")
+	}
 	resp, err := w.outer.CreateChatCompletion(ctx, req)
 	if err != nil {
+		sp.RecordError(err)
+		sp.End()
 		return nil, err
 	}
 	tr := w.finish(ctx, rec, req, start, false)
+	sp.SetAttributes(map[string]string{"workflow.route": string(tr.Route), "workflow.cache_status": tr.CacheStatus})
+	sp.End()
 	return &Result{Response: resp, Trace: tr}, nil
 }
 
@@ -231,11 +242,19 @@ func (w *Workflow) CreateChatCompletion(ctx context.Context, req *domain.ChatCom
 // (Duration mede até o início do stream).
 func (w *Workflow) StreamChatCompletion(ctx context.Context, req *domain.ChatCompletionRequest) (<-chan domain.StreamChunk, <-chan error, error) {
 	ctx, rec, start := w.begin(ctx)
+	var sp *tracing.Span
+	if w.tracer != nil {
+		ctx, sp = w.tracer.Start(ctx, "workflow.stream")
+	}
 	ch, errs, err := w.outer.StreamChatCompletion(ctx, req)
 	if err != nil {
+		sp.RecordError(err)
+		sp.End()
 		return nil, nil, err
 	}
-	w.finish(ctx, rec, req, start, true)
+	tr := w.finish(ctx, rec, req, start, true)
+	sp.SetAttributes(map[string]string{"workflow.route": string(tr.Route), "workflow.cache_status": tr.CacheStatus})
+	sp.End()
 	return ch, errs, nil
 }
 

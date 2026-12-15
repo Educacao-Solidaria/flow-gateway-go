@@ -38,6 +38,8 @@ O desenvolvimento e guiado pelo roadmap de **100 PRs** no [Plane da in100tiva (G
 - [Especificacao OpenAPI 3.1](docs/openapi.yaml)
 - [Observabilidade e Metricas](docs/observability.md)
 - [Contrato IPC v1](docs/ipc-v1.md)
+- [Changelog v1.0.0](CHANGELOG.md)
+- [Release Notes v1.0.0](docs/releases/v1.0.0.md)
 
 ## Mantenedores
 

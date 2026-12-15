@@ -23,6 +23,7 @@ import (
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/pipeline"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/router"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/testutil"
+	"github.com/Educacao-Solidaria/flow-gateway-go/internal/tracing"
 	"github.com/Educacao-Solidaria/flow-gateway-go/pkg/domain"
 	gwerrors "github.com/Educacao-Solidaria/flow-gateway-go/pkg/errors"
 )
@@ -202,4 +203,29 @@ func TestStreamRecordsExactLLMTokens(t *testing.T) {
 	assert.Contains(t, buf.String(), `flow_gateway_llm_tokens_total{model="deepseek/deepseek-chat",direction="input"} 11`)
 	assert.Contains(t, buf.String(), `flow_gateway_llm_tokens_total{model="deepseek/deepseek-chat",direction="output"} 7`)
 	assert.Contains(t, buf.String(), `flow_gateway_llm_tokens_total{model="mid-err",direction="input"} 0`)
+}
+
+func TestFallbackRecordsOpenRouterSpans(t *testing.T) {
+	exp := &tracing.InMemoryExporter{}
+	tp, err := tracing.NewProvider(tracing.Config{BatchSize: 4, FlushInterval: 10 * time.Millisecond, Exporter: exp})
+	require.NoError(t, err)
+	up := &fakeClient{stream: func(_ context.Context, m string) (<-chan domain.StreamChunk, <-chan error, error) {
+		ch, errs := make(chan domain.StreamChunk, 2), make(chan error, 1)
+		ch <- domain.StreamChunk{ID: "1", Model: m, DeltaContent: "oi", FinishReason: "stop", IsLast: true}
+		ch <- domain.StreamChunk{ID: "1", Model: m, Usage: &domain.Usage{PromptTokens: 4, CompletionTokens: 6, TotalTokens: 10}, IsLast: true}
+		close(ch)
+		close(errs)
+		return ch, errs, nil
+	}}
+	c, err := New(up, Options{Tracer: tp})
+	require.NoError(t, err)
+	ch, errs, err := c.StreamChatCompletion(context.Background(), reqOf(domain.ModelDeepSeekV3))
+	require.NoError(t, err)
+	for range ch {
+	}
+	require.NoError(t, <-errs)
+	require.NoError(t, tp.Shutdown(context.Background()))
+	spans := exp.Spans()
+	require.Len(t, spans, 1)
+	assert.True(t, spans[0].Name == "openrouter.chat" && spans[0].Attributes["llm.served_model"] == domain.ModelDeepSeekV3 && spans[0].Attributes["llm.total_tokens"] == "10")
 }

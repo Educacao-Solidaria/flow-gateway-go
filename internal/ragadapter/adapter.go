@@ -13,6 +13,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/health"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/pipeline"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/raghttp"
+	"github.com/Educacao-Solidaria/flow-gateway-go/internal/tracing"
 	"github.com/Educacao-Solidaria/flow-gateway-go/pkg/client/rag"
 	"github.com/Educacao-Solidaria/flow-gateway-go/pkg/domain"
 	gwerrors "github.com/Educacao-Solidaria/flow-gateway-go/pkg/errors"
@@ -50,6 +52,7 @@ type (
 		DegradeOnError, IncludeSourceURI, NoBreaker bool
 		Breaker                                     *circuitbreaker.Breaker
 		Injector                                    *contextinject.Injector
+		Tracer                                      *tracing.Provider
 		Logger                                      *slog.Logger
 	}
 	Adapter struct {
@@ -165,6 +168,14 @@ func (a *Adapter) Search(ctx context.Context, sr SearchRequest) (*SearchResponse
 			return nil, err
 		}
 	}
+	var sp *tracing.Span
+	if tr := cmp.Or(a.opts.Tracer, tracing.ProviderFromContext(ctx)); tr != nil {
+		ctx, sp = tr.Start(ctx, "rag.search", tracing.KindClient)
+		sp.SetAttributes(map[string]string{
+			"rag.top_k": strconv.Itoa(topK),
+			"rag.alpha": strconv.FormatFloat(float64(alpha), 'f', 2, 32),
+		})
+	}
 	out := &SearchResponse{SearchResult: rag.SearchResult{Query: sr.Query, Hits: []rag.ChunkHit{}}}
 	err := a.runCall(ctx, func(actx context.Context) error {
 		if a.httpCli == nil {
@@ -187,17 +198,26 @@ func (a *Adapter) Search(ctx context.Context, sr SearchRequest) (*SearchResponse
 		var ge *gwerrors.GatewayError
 		if !a.opts.DegradeOnError || errors.Is(err, context.Canceled) || errors.Is(err, gwerrors.ErrInvalidPayload) ||
 			(errors.As(err, &ge) && ge.HTTPStatus >= 400 && ge.HTTPStatus < 500 && ge.HTTPStatus != 408 && ge.HTTPStatus != 429) {
+			sp.RecordError(err)
+			sp.End()
 			return nil, err
 		}
 		if a.falls.Add(1); !a.failing.Swap(true) {
 			a.log.WarnContext(ctx, "ragadapter: busca degradada sem contexto", "err", err)
 		}
 		out.Degraded, out.DegradedReason = true, "fallback"
+		sp.SetAttributes(map[string]string{"rag.hits": "0", "rag.degraded": "true", "rag.degraded_reason": "fallback"})
+		sp.End()
 		return out, nil
 	}
 	if a.failing.Swap(false) {
 		a.log.InfoContext(ctx, "ragadapter: brain-router recuperado")
 	}
+	sp.SetAttributes(map[string]string{
+		"rag.hits": strconv.Itoa(len(out.Hits)), "rag.degraded": strconv.FormatBool(out.Degraded),
+		"rag.exec_ms": strconv.FormatFloat(out.ExecutionTimeMs, 'f', 2, 64),
+	})
+	sp.End()
 	return out, nil
 }
 

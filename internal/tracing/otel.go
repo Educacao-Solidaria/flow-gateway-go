@@ -81,7 +81,22 @@ type (
 		status, statusMsg string
 		attrs             map[string]string
 	}
+	providerKey struct{}
 )
+
+// WithProvider anexa p ao contexto para criação de spans filhos em camadas internas.
+func WithProvider(ctx context.Context, p *Provider) context.Context {
+	return context.WithValue(cmp.Or(ctx, context.Background()), providerKey{}, p)
+}
+
+// ProviderFromContext recupera o Provider de ctx (nil se ausente).
+func ProviderFromContext(ctx context.Context) *Provider {
+	if ctx == nil {
+		return nil
+	}
+	p, _ := ctx.Value(providerKey{}).(*Provider)
+	return p
+}
 
 // NewProvider cria e inicia o processador em lote do Provider.
 func NewProvider(cfg Config) (*Provider, error) {
@@ -352,9 +367,11 @@ func (e *OTLPHTTPExporter) Shutdown(context.Context) error { return nil }
 
 func sanitizeAttr(k, v string) string {
 	lk := strings.ToLower(k)
-	for _, s := range []string{"prompt", "content", "message", "embedding", "api_key", "apikey", "authorization", "token", "secret", "password", "cookie"} {
-		if lk != "" && strings.Contains(lk, s) {
-			return "[REDACTED]"
+	if lk != "" && !strings.HasSuffix(lk, "_tokens") && !strings.HasSuffix(lk, "_dim") {
+		for _, s := range []string{"prompt", "content", "message", "embedding", "api_key", "apikey", "authorization", "token", "secret", "password", "cookie"} {
+			if strings.Contains(lk, s) {
+				return "[REDACTED]"
+			}
 		}
 	}
 	if len(v) > maxAttrLen {

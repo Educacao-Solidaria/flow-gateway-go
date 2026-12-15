@@ -151,3 +151,20 @@ func TestPreInterceptorWithContextInjector(t *testing.T) {
 	assert.Equal(t, 1, cc.Metadata["rag_hits"])
 	assert.Equal(t, false, cc.Metadata["rag_context_truncated"])
 }
+
+func TestRAGSearchRecordsDetailedSpan(t *testing.T) {
+	exp := &tracing.InMemoryExporter{}
+	tp, err := tracing.NewProvider(tracing.Config{BatchSize: 4, FlushInterval: 10 * time.Millisecond, Exporter: exp})
+	require.NoError(t, err)
+	mem := rag.NewInMemoryClient()
+	_, err = mem.IndexDocument(context.Background(), "doc", "fracoes", "uri")
+	require.NoError(t, err)
+	a, err := New(mem, Options{NoBreaker: true, Tracer: tp})
+	require.NoError(t, err)
+	_, err = a.Search(context.Background(), SearchRequest{Query: "fracoes", TopK: 3})
+	require.NoError(t, err)
+	require.NoError(t, tp.Shutdown(context.Background()))
+	spans := exp.Spans()
+	require.Len(t, spans, 1)
+	assert.True(t, spans[0].Name == "rag.search" && spans[0].Attributes["rag.top_k"] == "3" && spans[0].Attributes["rag.hits"] == "1")
+}

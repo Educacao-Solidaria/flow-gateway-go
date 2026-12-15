@@ -20,6 +20,7 @@ import (
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/ragadapter"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/testutil"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/tooluse"
+	"github.com/Educacao-Solidaria/flow-gateway-go/internal/tracing"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/uifeedback"
 	"github.com/Educacao-Solidaria/flow-gateway-go/pkg/client/cache"
 	"github.com/Educacao-Solidaria/flow-gateway-go/pkg/client/rag"
@@ -328,4 +329,18 @@ func TestWorkflowEmitsUIFeedbackEvents(t *testing.T) {
 	assert.Contains(t, kinds, "progress")
 	assert.Contains(t, kinds, "span")
 	assert.Contains(t, kinds, "metadata")
+}
+
+func TestWorkflowTracerRecordsSanitizedSpans(t *testing.T) {
+	exp := &tracing.InMemoryExporter{}
+	tp, err := tracing.NewProvider(tracing.Config{ServiceName: "gw", BatchSize: 4, FlushInterval: 10 * time.Millisecond, Exporter: exp})
+	require.NoError(t, err)
+	w, err := New(Options{LLM: &fakeLLM{}, Tracer: tp})
+	require.NoError(t, err)
+	_, err = w.Run(context.Background(), userReq("prompt secreto"))
+	require.NoError(t, err)
+	require.NoError(t, tp.Shutdown(context.Background()))
+	spans := exp.Spans()
+	require.Len(t, spans, 1)
+	assert.True(t, spans[0].Name == "workflow.run" && spans[0].Attributes["workflow.route"] == string(RouteLLM))
 }

@@ -16,3 +16,10 @@ CVE-2026-63209 exp:2027-01-22
 # importado.
 CVE-2026-56852 exp:2027-01-22
 CVE-2026-56851 exp:2027-01-22
+
+# github.com/klauspost/compress 1.18.4: CVE-2026-116591, DoS ao descomprimir entrada zstd
+# malformada. A correção (1.20.2) exige go 1.25 no go.mod, que está em 1.23.0: decisão
+# pendente do Victor. Em produção o gzhttp só comprime respostas HTTP
+# (internal/middleware/compress.go), sem descomprimir requisições zstd de clientes
+# (zstd só é importado diretamente em compress_test.go).
+CVE-2026-116591 exp:2027-01-22

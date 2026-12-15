@@ -34,6 +34,7 @@ O desenvolvimento e guiado pelo roadmap de **100 PRs** no [Plane da in100tiva (G
 
 - [Arquitetura e Diagramas de Sequencia](docs/architecture.md)
 - [Guia de Integracao para Clientes](docs/guides/client-integration.md)
+- [Guia de Configuracao de Producao e Tuning](docs/guides/production-tuning.md)
 - [Especificacao OpenAPI 3.1](docs/openapi.yaml)
 - [Observabilidade e Metricas](docs/observability.md)
 - [Contrato IPC v1](docs/ipc-v1.md)

@@ -18,7 +18,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Educacao-Solidaria/flow-gateway-go/internal/logger"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/mcpws"
+	"github.com/Educacao-Solidaria/flow-gateway-go/internal/tracing"
 	gwerrors "github.com/Educacao-Solidaria/flow-gateway-go/pkg/errors"
 	"github.com/Educacao-Solidaria/flow-gateway-go/pkg/jsonrpc"
 	pkgmcp "github.com/Educacao-Solidaria/flow-gateway-go/pkg/mcp"
@@ -147,4 +149,30 @@ func TestParseAndDispatch(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestDispatchPropagatesMCPMetaTraceContext(t *testing.T) {
+	d, err := NewDispatcher(pkgmcp.NewInMemoryRegistry(), Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	require.NoError(t, err)
+
+	var seenSC tracing.SpanContext
+	var seenReqID string
+	require.NoError(t, d.RegisterMethod("x/trace", func(ctx context.Context, _ json.RawMessage) (any, error) {
+		seenSC, _ = tracing.FromContext(ctx)
+		seenReqID = logger.TraceID(ctx)
+		return map[string]bool{"ok": true}, nil
+	}))
+
+	sc := tracing.New()
+	sc.State = "gw=1"
+	params, err := tracing.InjectMCPParams(tracing.WithContext(context.Background(), sc), json.RawMessage(`{"k":"v"}`), "req-mcp-1")
+	require.NoError(t, err)
+
+	id := jsonrpc.NewIntID(99)
+	resp := d.Dispatch(context.Background(), nil, &jsonrpc.Request{JSONRPC: jsonrpc.Version, ID: &id, Method: "x/trace", Params: params})
+	require.Nil(t, resp.Error)
+	assert.Equal(t, sc.TraceID, seenSC.TraceID)
+	assert.NotEqual(t, sc.SpanID, seenSC.SpanID)
+	assert.Equal(t, "gw=1", seenSC.State)
+	assert.Equal(t, "req-mcp-1", seenReqID)
 }

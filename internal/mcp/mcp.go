@@ -17,7 +17,9 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/Educacao-Solidaria/flow-gateway-go/internal/logger"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/mcpws"
+	"github.com/Educacao-Solidaria/flow-gateway-go/internal/tracing"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/validator"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/version"
 	gwerrors "github.com/Educacao-Solidaria/flow-gateway-go/pkg/errors"
@@ -212,6 +214,16 @@ func (d *Dispatcher) Dispatch(ctx context.Context, peer mcpws.Peer, req *jsonrpc
 	}()
 	if peer != nil {
 		ctx = context.WithValue(ctx, peerKey{}, peer)
+	}
+	if sc, ok := tracing.ExtractMCPParams(req.Params); ok {
+		ctx = tracing.WithContext(ctx, sc)
+	} else if _, has := tracing.FromContext(ctx); !has {
+		ctx = tracing.WithContext(ctx, tracing.New())
+	}
+	if logger.TraceID(ctx) == "" {
+		if rid := tracing.ExtractMCPRequestID(req.Params); rid != "" {
+			ctx = logger.WithTraceID(ctx, rid)
+		}
 	}
 	if !d.checkHandshake(peer, req) {
 		if req.IsNotification() {

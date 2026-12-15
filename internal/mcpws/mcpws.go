@@ -23,6 +23,8 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/Educacao-Solidaria/flow-gateway-go/internal/logger"
+	"github.com/Educacao-Solidaria/flow-gateway-go/internal/tracing"
 	"github.com/Educacao-Solidaria/flow-gateway-go/pkg/jsonrpc"
 )
 
@@ -104,7 +106,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.log.Info("mcpws: handshake recusado", "err", err)
 		return
 	}
-	s.serve(c)
+	s.serve(c, r.Context())
 }
 
 // offers diz se o cliente pediu o subprotocolo proto (lista separada por vírgula).
@@ -115,10 +117,17 @@ func offers(h http.Header, proto string) bool {
 
 // serve lê as mensagens até a conexão acabar e só volta depois que o ping e
 // todo Dispatch dela voltaram.
-func (s *Server) serve(c *websocket.Conn) {
+func (s *Server) serve(c *websocket.Conn, reqCtx context.Context) {
 	defer func() { _ = c.CloseNow() }() // já fechada pelo caminho normal: no-op
 	c.SetReadLimit(s.opts.MaxMessage)
-	ctx, cancel := context.WithCancel(s.ctx)
+	base := s.ctx
+	if sc, ok := tracing.FromContext(reqCtx); ok {
+		base = tracing.WithContext(base, sc)
+	}
+	if rid := logger.TraceID(reqCtx); rid != "" {
+		base = logger.WithTraceID(base, rid)
+	}
+	ctx, cancel := context.WithCancel(base)
 	var work sync.WaitGroup
 	defer work.Wait()
 	defer cancel()

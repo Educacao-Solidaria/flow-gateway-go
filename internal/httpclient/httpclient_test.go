@@ -15,6 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/config"
+	"github.com/Educacao-Solidaria/flow-gateway-go/internal/logger"
+	"github.com/Educacao-Solidaria/flow-gateway-go/internal/tracing"
 )
 
 var base = config.OpenRouterConfig{DialTimeout: 5 * time.Second, TLSHandshakeTimeout: 5 * time.Second,
@@ -104,4 +106,30 @@ func TestHeaderTimeoutWithoutATotalTimeout(t *testing.T) {
 	require.ErrorAs(t, err, &ne)
 	assert.True(t, ne.Timeout())
 	assert.ErrorContains(t, err, "awaiting response headers", "o prazo é o da fase, não o do ctx")
+}
+
+func TestPropagatesTraceContextAndRequestID(t *testing.T) {
+	var gotTP, gotTS, gotReqID string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotTP = r.Header.Get(tracing.TraceparentHeader)
+		gotTS = r.Header.Get(tracing.TracestateHeader)
+		gotReqID = r.Header.Get("X-Request-Id")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	sc := tracing.New()
+	sc.State = "edu=1"
+	ctx := logger.WithTraceID(tracing.WithContext(context.Background(), sc), "req-abc")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+	require.NoError(t, err)
+
+	resp, err := New(base).Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+
+	assert.Contains(t, gotTP, sc.TraceID.String())
+	assert.Equal(t, "edu=1", gotTS)
+	assert.Equal(t, "req-abc", gotReqID)
+	assert.Empty(t, req.Header.Get(tracing.TraceparentHeader), "requisição original não deve ser mutada")
 }

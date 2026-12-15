@@ -61,6 +61,7 @@ type (
 		Created int64         `json:"created"`
 		Model   string        `json:"model"`
 		Choices []chunkChoice `json:"choices"`
+		Usage   *domain.Usage `json:"usage,omitempty"`
 	}
 	chunkChoice struct {
 		Index        int        `json:"index"`
@@ -178,6 +179,13 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, req *domain.Cha
 		return true
 	}
 	for c := range ch {
+		if c.Usage != nil && c.DeltaContent == "" && len(c.ToolCalls) == 0 && c.FinishReason == "" {
+			if !send(chunkJSON{ID: id, Object: objectChunk, Created: created, Model: cmp.Or(c.Model, req.Model),
+				Choices: []chunkChoice{}, Usage: c.Usage}) {
+				return
+			}
+			continue
+		}
 		delta := chunkDelta{ToolCalls: c.ToolCalls}
 		if first {
 			delta.Role = domain.RoleAssistant
@@ -191,7 +199,7 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, req *domain.Cha
 			fin = &c.FinishReason
 		}
 		if !send(chunkJSON{ID: id, Object: objectChunk, Created: created, Model: cmp.Or(c.Model, req.Model),
-			Choices: []chunkChoice{{Delta: delta, FinishReason: fin}}}) {
+			Choices: []chunkChoice{{Delta: delta, FinishReason: fin}}, Usage: c.Usage}) {
 			return // cliente desconectou; o ctx cancelado encerra o upstream
 		}
 	}

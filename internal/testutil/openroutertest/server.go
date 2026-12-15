@@ -29,6 +29,8 @@ type Response struct {
 	// Content vai num evento só).
 	Content string
 	Chunks  []string
+	// Usage, se definido, é emitido em um chunk final antes de [DONE] no stream.
+	Usage *domain.Usage
 }
 
 // DefaultContent é o texto de um sucesso sem Content.
@@ -140,6 +142,13 @@ func stream(w http.ResponseWriter, id, model string, resp Response) {
 			choice.FinishReason = "stop"
 		}
 		data, _ := json.Marshal(domain.ChatCompletionResponse{ID: id, Object: "chat.completion.chunk", Model: model, Choices: []domain.Choice{choice}})
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	if resp.Usage != nil {
+		data, _ := json.Marshal(domain.ChatCompletionResponse{ID: id, Object: "chat.completion.chunk", Model: model, Choices: []domain.Choice{}, Usage: resp.Usage})
 		_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
 		if flusher != nil {
 			flusher.Flush()

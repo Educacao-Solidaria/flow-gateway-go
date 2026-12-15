@@ -146,11 +146,13 @@ func TestStreamFailures(t *testing.T) {
 		})
 	}
 
-	// Pedaço sem texto nem fim (o 1º, só com o role) é pulado; o de usage não tem choices.
+	// Pedaço sem texto nem fim (o 1º, só com o role) é pulado; o de usage sem choices emite Usage.
 	got, err := decode(t, strings.NewReader(`data: {"id":"g","choices":[{"delta":{"role":"assistant","content":""}}]}`+"\n\n"+ok+
-		`data: {"id":"g","choices":[],"usage":{"total_tokens":3}}`+"\n\ndata: [DONE]\n\n"))
+		`data: {"id":"g","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}`+"\n\ndata: [DONE]\n\n"))
 	require.NoError(t, err)
-	assert.Len(t, got, 1)
+	require.Len(t, got, 2)
+	assert.Equal(t, &domain.Usage{PromptTokens: 1, CompletionTokens: 2, TotalTokens: 3}, got[1].Usage)
+	assert.True(t, got[1].IsLast)
 }
 
 func TestCancelStopsSendAndRead(t *testing.T) {

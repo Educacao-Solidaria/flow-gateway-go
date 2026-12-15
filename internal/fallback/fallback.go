@@ -240,14 +240,21 @@ func (c *Client) forward(ctx context.Context, done func(), fbModel, served strin
 	out, outErr := make(chan domain.StreamChunk), make(chan error, 1)
 	go func() {
 		var finalErr error
+		var usage *domain.Usage
 		defer func() {
 			done()
 			close(out)
 			close(outErr)
 			c.recordLLM(served, finalErr)
+			if finalErr == nil && usage != nil && c.opts.Metrics != nil {
+				c.opts.Metrics.LLMTokens(served, usage.PromptTokens, usage.CompletionTokens)
+			}
 		}()
 		for ch, ok := first, got; ok; ch, ok = <-in {
 			ch.Model = cmp.Or(ch.Model, fbModel)
+			if ch.Usage != nil {
+				usage = ch.Usage
+			}
 			select {
 			case out <- ch:
 			case <-ctx.Done():

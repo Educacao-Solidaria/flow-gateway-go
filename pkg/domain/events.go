@@ -45,6 +45,7 @@ type StreamChunk struct {
 	ToolCalls    []ToolCallDelta `json:"tool_calls,omitempty"`
 	FinishReason string          `json:"finish_reason,omitempty"`
 	IsLast       bool            `json:"is_last"`
+	Usage        *Usage          `json:"usage,omitempty"`
 }
 
 // ToolCallDelta representa um fragmento incremental de tool_call no stream SSE da OpenRouter.

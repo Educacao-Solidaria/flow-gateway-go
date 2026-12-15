@@ -204,10 +204,14 @@ func (p *Pipeline) StreamChatCompletion(ctx context.Context, req *domain.ChatCom
 		defer close(outErr)
 		var content strings.Builder
 		var id, model, finish string
+		var usage *domain.Usage
 		for ch := range upCh {
 			id = cmp.Or(id, ch.ID)
 			model = cmp.Or(ch.Model, model)
 			finish = cmp.Or(ch.FinishReason, finish)
+			if ch.Usage != nil {
+				usage = ch.Usage
+			}
 			content.WriteString(ch.DeltaContent)
 			select {
 			case outCh <- ch:
@@ -226,6 +230,7 @@ func (p *Pipeline) StreamChatCompletion(ctx context.Context, req *domain.ChatCom
 		cc.Response = &domain.ChatCompletionResponse{
 			ID: id, Object: "chat.completion", Created: time.Now().Unix(), Model: cmp.Or(model, cc.Request.Model),
 			Choices: []domain.Choice{{Index: 0, Message: &domain.ChatMessage{Role: domain.RoleAssistant, Content: content.String()}, FinishReason: finish}},
+			Usage:   usage,
 		}
 		if perr := p.runPost(ctx, cc, post); perr != nil {
 			outErr <- perr

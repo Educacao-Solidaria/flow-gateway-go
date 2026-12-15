@@ -100,6 +100,15 @@ func AppendChunk(dst []byte, seq uint64, c domain.StreamChunk) []byte {
 	}
 	dst = append(dst, `,"is_last":`...)
 	dst = strconv.AppendBool(dst, c.IsLast)
+	if c.Usage != nil {
+		dst = append(dst, `,"usage":{"prompt_tokens":`...)
+		dst = strconv.AppendInt(dst, int64(c.Usage.PromptTokens), 10)
+		dst = append(dst, `,"completion_tokens":`...)
+		dst = strconv.AppendInt(dst, int64(c.Usage.CompletionTokens), 10)
+		dst = append(dst, `,"total_tokens":`...)
+		dst = strconv.AppendInt(dst, int64(c.Usage.TotalTokens), 10)
+		dst = append(dst, '}')
+	}
 	return append(dst, "}\n\n"...)
 }
 

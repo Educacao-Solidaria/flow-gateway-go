@@ -195,6 +195,7 @@ func (t *DispatchLLMTool) executeStream(ctx context.Context, req *domain.ChatCom
 	peer, hasPeer := internalmcp.PeerFromContext(ctx)
 	var b strings.Builder
 	var id, model, finish string
+	var usage *domain.Usage
 	var count int
 	for ch := range chunks {
 		count++
@@ -203,6 +204,9 @@ func (t *DispatchLLMTool) executeStream(ctx context.Context, req *domain.ChatCom
 		}
 		if ch.Model != "" {
 			model = ch.Model
+		}
+		if ch.Usage != nil {
+			usage = ch.Usage
 		}
 		b.WriteString(ch.DeltaContent)
 		if ch.FinishReason != "" {
@@ -223,7 +227,7 @@ func (t *DispatchLLMTool) executeStream(ctx context.Context, req *domain.ChatCom
 	ms := float64(time.Since(start).Microseconds()) / 1000.0
 	t.log.DebugContext(ctx, "mcptools: dispatch_llm stream concluído", "model", model, "chunks", count, "finish_reason", finish, "latency_ms", ms)
 	return DispatchLLMOutput{
-		ID: id, Model: model, Content: b.String(), FinishReason: finish, Streamed: true, Chunks: count, LatencyMs: ms,
+		ID: id, Model: model, Content: b.String(), FinishReason: finish, Usage: usage, Streamed: true, Chunks: count, LatencyMs: ms,
 	}, nil
 }
 

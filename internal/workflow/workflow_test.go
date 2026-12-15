@@ -16,6 +16,7 @@ import (
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/contextinject"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/fallback"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/pipeline"
+	"github.com/Educacao-Solidaria/flow-gateway-go/internal/postprocess"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/ragadapter"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/testutil"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/tooluse"
@@ -249,4 +250,50 @@ func TestConcurrentRunsKeepIndependentTraces(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+type usageFakeLLM struct{ fakeLLM }
+
+func (u *usageFakeLLM) StreamChatCompletion(_ context.Context, req *domain.ChatCompletionRequest) (<-chan domain.StreamChunk, <-chan error, error) {
+	ch, errs := make(chan domain.StreamChunk, 2), make(chan error, 1)
+	ch <- domain.StreamChunk{ID: "u1", Model: req.Model, DeltaContent: "oi mundo", FinishReason: "stop", IsLast: true}
+	ch <- domain.StreamChunk{ID: "u1", Model: req.Model, Usage: &domain.Usage{PromptTokens: 15, CompletionTokens: 8, TotalTokens: 23}, IsLast: true}
+	close(ch)
+	close(errs)
+	return ch, errs, nil
+}
+
+func TestPostProcessMeasuresStreamTokensAndCacheHit(t *testing.T) {
+	memCache := cache.NewInMemoryClient()
+	writer := cachewriter.New(memCache, cachewriter.Options{Workers: 1, QueueCapacity: 4}, nil)
+	wctx, stop := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- writer.Run(wctx) }()
+	t.Cleanup(func() { stop(); assert.NoError(t, <-done) })
+
+	var mu sync.Mutex
+	var got []postprocess.TokenReport
+	w, err := New(Options{
+		LLM: &usageFakeLLM{}, Cache: &cachepipeline.Options{Client: memCache, Writer: writer},
+		PostProcess: &postprocess.Options{OnReport: func(_ context.Context, r postprocess.TokenReport) {
+			mu.Lock()
+			got = append(got, r)
+			mu.Unlock()
+		}},
+	})
+	require.NoError(t, err)
+	req := &domain.ChatCompletionRequest{Model: domain.ModelDeepSeekV3, Stream: true, Messages: []domain.ChatMessage{{Role: domain.RoleUser, Content: "olá"}}}
+	ch, errs, err := w.StreamChatCompletion(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, "oi mundo", drain(t, ch, errs))
+	for deadline := time.Now().Add(5 * time.Second); writer.Stats().Stored < 1; time.Sleep(time.Millisecond) {
+		require.True(t, time.Now().Before(deadline), "cachewriter não gravou")
+	}
+	ch2, errs2, err := w.StreamChatCompletion(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, "oi mundo", drain(t, ch2, errs2))
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, got, 1)
+	assert.True(t, got[0].Source == postprocess.SourceUpstream && got[0].TotalTokens == 23)
 }

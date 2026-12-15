@@ -174,3 +174,32 @@ func TestCircuitBreakerAndConcurrency(t *testing.T) {
 	wg.Wait()
 	assert.True(t, events.Load() == 13 && len(up.calls) == 14)
 }
+
+func TestStreamRecordsExactLLMTokens(t *testing.T) {
+	gw := &metrics.Gateway{}
+	up := &fakeClient{stream: func(_ context.Context, m string) (<-chan domain.StreamChunk, <-chan error, error) {
+		ch, errs := make(chan domain.StreamChunk, 2), make(chan error, 1)
+		ch <- domain.StreamChunk{ID: "1", Model: m, DeltaContent: "oi", FinishReason: "stop", IsLast: true}
+		ch <- domain.StreamChunk{ID: "1", Model: m, Usage: &domain.Usage{PromptTokens: 11, CompletionTokens: 7, TotalTokens: 18}, IsLast: true}
+		close(ch)
+		if m == "mid-err" {
+			errs <- gwerrors.ErrUpstreamTimeout
+		}
+		close(errs)
+		return ch, errs, nil
+	}}
+	c, err := New(up, Options{Metrics: gw})
+	require.NoError(t, err)
+	for _, m := range []string{domain.ModelDeepSeekV3, "mid-err"} {
+		ch, errs, serr := c.StreamChatCompletion(context.Background(), reqOf(m))
+		require.NoError(t, serr)
+		for range ch {
+		}
+		<-errs
+	}
+	var buf bytes.Buffer
+	require.NoError(t, gw.WriteText(&buf))
+	assert.Contains(t, buf.String(), `flow_gateway_llm_tokens_total{model="deepseek/deepseek-chat",direction="input"} 11`)
+	assert.Contains(t, buf.String(), `flow_gateway_llm_tokens_total{model="deepseek/deepseek-chat",direction="output"} 7`)
+	assert.Contains(t, buf.String(), `flow_gateway_llm_tokens_total{model="mid-err",direction="input"} 0`)
+}

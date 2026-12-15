@@ -41,15 +41,21 @@ type FunctionCall struct {
 	Arguments string `json:"arguments"`
 }
 
+// StreamOptions configura opções de streaming compatíveis com a API OpenAI/OpenRouter.
+type StreamOptions struct {
+	IncludeUsage bool `json:"include_usage,omitempty"`
+}
+
 // ChatCompletionRequest representa a carga enviada para a API da OpenRouter.
 type ChatCompletionRequest struct {
-	Model       string        `json:"model"`
-	Messages    []ChatMessage `json:"messages"`
-	Stream      bool          `json:"stream,omitempty"`
-	Temperature float32       `json:"temperature,omitempty"`
-	MaxTokens   int           `json:"max_tokens,omitempty"`
-	Tools       []Tool        `json:"tools,omitempty"`
-	TenantID    string        `json:"tenant_id,omitempty"`
+	Model         string         `json:"model"`
+	Messages      []ChatMessage  `json:"messages"`
+	Stream        bool           `json:"stream,omitempty"`
+	StreamOptions *StreamOptions `json:"stream_options,omitempty"`
+	Temperature   float32        `json:"temperature,omitempty"`
+	MaxTokens     int            `json:"max_tokens,omitempty"`
+	Tools         []Tool         `json:"tools,omitempty"`
+	TenantID      string         `json:"tenant_id,omitempty"`
 }
 
 // Tool descreve uma ferramenta disponível para o modelo invocar.

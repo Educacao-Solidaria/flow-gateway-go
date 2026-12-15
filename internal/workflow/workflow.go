@@ -22,6 +22,7 @@ import (
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/cachepipeline"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/fallback"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/pipeline"
+	"github.com/Educacao-Solidaria/flow-gateway-go/internal/postprocess"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/ragadapter"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/tooluse"
 	"github.com/Educacao-Solidaria/flow-gateway-go/pkg/domain"
@@ -47,10 +48,11 @@ type (
 		Cache    *cachepipeline.Options
 		CachePre []pipeline.PreHook
 		// RAG habilita a busca híbrida no miss (configure Injector em ragadapter.Options para contextinject).
-		RAG      *ragadapter.Adapter
-		Fallback *fallback.Options
-		ToolUse  *tooluse.Options
-		Logger   *slog.Logger
+		RAG         *ragadapter.Adapter
+		Fallback    *fallback.Options
+		ToolUse     *tooluse.Options
+		PostProcess *postprocess.Options
+		Logger      *slog.Logger
 		// OnTrace é chamado (de forma síncrona) quando a rota é decidida/concluída.
 		OnTrace func(context.Context, Trace)
 	}
@@ -136,7 +138,13 @@ func New(opts Options) (*Workflow, error) {
 		}})
 	}
 	pre = append(pre, pipeline.PreHook{Name: "workflow-trace", Fn: traceHook})
-	inner, err := pipeline.New(chain, pipeline.Options{Pre: pre, Logger: log})
+	var post []pipeline.PostHook
+	if opts.PostProcess != nil {
+		po := *opts.PostProcess
+		po.Logger = cmp.Or(po.Logger, log)
+		post = append(post, pipeline.PostHook{Name: "postprocess-tokens", Fn: postprocess.PostInterceptor(po)})
+	}
+	inner, err := pipeline.New(chain, pipeline.Options{Pre: pre, Post: post, Logger: log})
 	if err != nil {
 		return nil, err
 	}

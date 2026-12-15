@@ -224,3 +224,33 @@ func TestNewValidation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(DefaultMaxBody), h.opts.MaxBodyBytes)
 }
+
+type usageStreamLLM struct{ fakeLLM }
+
+func (u *usageStreamLLM) StreamChatCompletion(_ context.Context, req *domain.ChatCompletionRequest) (<-chan domain.StreamChunk, <-chan error, error) {
+	ch, errs := make(chan domain.StreamChunk, 2), make(chan error, 1)
+	ch <- domain.StreamChunk{Model: req.Model, DeltaContent: "oi", FinishReason: "stop", IsLast: true}
+	ch <- domain.StreamChunk{Model: req.Model, Usage: &domain.Usage{PromptTokens: 9, CompletionTokens: 4, TotalTokens: 13}, IsLast: true}
+	close(ch)
+	close(errs)
+	return ch, errs, nil
+}
+
+func TestStreamForwardsUsageChunk(t *testing.T) {
+	wf, err := workflow.New(workflow.Options{LLM: &usageStreamLLM{}})
+	require.NoError(t, err)
+	h, err := New(wf, Options{})
+	require.NoError(t, err)
+	mux := &muxRegistrar{ServeMux: http.NewServeMux()}
+	Register(mux, h)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	data := sseData(post(t, srv, `{"model":"m","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"oi"}]}`))
+	require.Len(t, data, 3)
+	assert.Equal(t, "[DONE]", data[2])
+	var uChunk chunkJSON
+	require.NoError(t, json.Unmarshal([]byte(data[1]), &uChunk))
+	assert.Empty(t, uChunk.Choices)
+	require.Equal(t, &domain.Usage{PromptTokens: 9, CompletionTokens: 4, TotalTokens: 13}, uChunk.Usage)
+}

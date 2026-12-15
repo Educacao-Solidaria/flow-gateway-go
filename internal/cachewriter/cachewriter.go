@@ -130,6 +130,15 @@ func (w *Writer) Tee(ctx context.Context, prompt string, embedding []float32, in
 		var last domain.StreamChunk
 		ends, fits := 0, true
 		for c := range in {
+			if c.Usage != nil && c.DeltaContent == "" && len(c.ToolCalls) == 0 && c.FinishReason == "" {
+				select {
+				case out <- c:
+				case <-ctx.Done():
+					outErr <- ctx.Err()
+					return
+				}
+				continue
+			}
 			if c.FinishReason != "" {
 				ends++
 			}

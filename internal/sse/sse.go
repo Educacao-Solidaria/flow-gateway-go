@@ -115,6 +115,7 @@ type chunk struct {
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
+	Usage *domain.Usage `json:"usage"`
 	Error *struct {
 		Code    any    `json:"code"` // número ou texto, conforme o provedor
 		Message string `json:"message"`
@@ -166,11 +167,31 @@ func decode(ctx context.Context, r *Reader, out chan<- domain.StreamChunk) error
 		if c.Error != nil {
 			return gwerrors.New("UPSTREAM_STREAM_ERROR", fmt.Sprintf("openrouter: %v: %s", c.Error.Code, c.Error.Message), http.StatusBadGateway, 0)
 		}
+		if len(c.Choices) == 0 && c.Usage != nil {
+			sc := domain.StreamChunk{ID: c.ID, Model: c.Model, Usage: c.Usage, IsLast: true}
+			select {
+			case out <- sc:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			continue
+		}
 		for _, ch := range c.Choices {
 			if ch.Delta.Content == "" && len(ch.Delta.ToolCalls) == 0 && ch.FinishReason == "" {
-				continue // pedaço sem texto, tool_calls nem fim (ex.: o do usage)
+				if c.Usage == nil {
+					continue // pedaço sem texto, tool_calls, fim nem usage (ex.: role inicial)
+				}
+				sc := domain.StreamChunk{ID: c.ID, Model: c.Model, Usage: c.Usage, IsLast: true}
+				c.Usage = nil
+				select {
+				case out <- sc:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				continue
 			}
-			sc := domain.StreamChunk{ID: c.ID, Model: c.Model, DeltaContent: ch.Delta.Content, ToolCalls: ch.Delta.ToolCalls, FinishReason: ch.FinishReason, IsLast: ch.FinishReason != ""}
+			sc := domain.StreamChunk{ID: c.ID, Model: c.Model, DeltaContent: ch.Delta.Content, ToolCalls: ch.Delta.ToolCalls, FinishReason: ch.FinishReason, IsLast: ch.FinishReason != "", Usage: c.Usage}
+			c.Usage = nil
 			select {
 			case out <- sc:
 			case <-ctx.Done():

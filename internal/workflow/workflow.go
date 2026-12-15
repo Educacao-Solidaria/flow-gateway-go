@@ -16,6 +16,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/postprocess"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/ragadapter"
 	"github.com/Educacao-Solidaria/flow-gateway-go/internal/tooluse"
+	"github.com/Educacao-Solidaria/flow-gateway-go/internal/uifeedback"
 	"github.com/Educacao-Solidaria/flow-gateway-go/pkg/domain"
 	"github.com/Educacao-Solidaria/flow-gateway-go/pkg/openrouter"
 )
@@ -126,7 +128,9 @@ func New(opts Options) (*Workflow, error) {
 	if opts.RAG != nil {
 		rag := opts.RAG.PreInterceptor()
 		pre = append(pre, pipeline.PreHook{Name: "rag-retrieve", Fn: func(ctx context.Context, cc *pipeline.CallContext) error {
+			em := uifeedback.FromContext(ctx)
 			if skipRAG(ctx) {
+				em.EmitProgress(ctx, uifeedback.StageRAGRetrieve, uifeedback.StatusSkipped, "", 0.3, 0)
 				return nil
 			}
 			if rec := recorderFrom(ctx); rec != nil {
@@ -134,7 +138,18 @@ func New(opts Options) (*Workflow, error) {
 				rec.ragUsed = true
 				rec.mu.Unlock()
 			}
-			return rag(ctx, cc)
+			em.EmitProgress(ctx, uifeedback.StageRAGRetrieve, uifeedback.StatusStarted, "", 0.2, 0)
+			ragStart := time.Now()
+			err := rag(ctx, cc)
+			if err != nil {
+				em.EmitProgress(ctx, uifeedback.StageRAGRetrieve, uifeedback.StatusFailed, "", 0.3, time.Since(ragStart))
+				return err
+			}
+			em.EmitSpan(ctx, "workflow.rag", uifeedback.StatusCompleted, ragStart, map[string]string{
+				"rag_hits": strconv.Itoa(len(cc.RetrievedContext)),
+			})
+			em.EmitProgress(ctx, uifeedback.StageRAGRetrieve, uifeedback.StatusCompleted, "", 0.35, time.Since(ragStart))
+			return nil
 		}})
 	}
 	pre = append(pre, pipeline.PreHook{Name: "workflow-trace", Fn: traceHook})
@@ -144,6 +159,7 @@ func New(opts Options) (*Workflow, error) {
 		po.Logger = cmp.Or(po.Logger, log)
 		post = append(post, pipeline.PostHook{Name: "postprocess-tokens", Fn: postprocess.PostInterceptor(po)})
 	}
+	post = append(post, uifeedback.PostHook())
 	inner, err := pipeline.New(chain, pipeline.Options{Pre: pre, Post: post, Logger: log})
 	if err != nil {
 		return nil, err
@@ -224,8 +240,10 @@ func (w *Workflow) StreamChatCompletion(ctx context.Context, req *domain.ChatCom
 }
 
 func (w *Workflow) begin(ctx context.Context) (context.Context, *recorder, time.Time) {
+	ctx = cmp.Or(ctx, context.Background())
+	uifeedback.FromContext(ctx).EmitProgress(ctx, uifeedback.StageWorkflow, uifeedback.StatusStarted, "", 0.05, 0)
 	rec := &recorder{}
-	return context.WithValue(cmp.Or(ctx, context.Background()), recorderKey{}, rec), rec, time.Now()
+	return context.WithValue(ctx, recorderKey{}, rec), rec, time.Now()
 }
 
 func (w *Workflow) finish(ctx context.Context, rec *recorder, req *domain.ChatCompletionRequest, start time.Time, stream bool) Trace {
@@ -246,6 +264,14 @@ func (w *Workflow) finish(ctx context.Context, rec *recorder, req *domain.ChatCo
 	}
 	if inner && ragUsed {
 		tr.Route = RouteRAGLLM
+	}
+	if em := uifeedback.FromContext(ctx); em != nil {
+		em.EmitProgress(ctx, uifeedback.StageWorkflow, uifeedback.StatusCompleted, string(tr.Route), 0.5, tr.Duration)
+		em.EmitSpan(ctx, "workflow.route", uifeedback.StatusCompleted, start, map[string]string{
+			"route": string(tr.Route), "cache_status": tr.CacheStatus,
+			"rag_hits": strconv.Itoa(tr.RAGHits), "rag_degraded": strconv.FormatBool(tr.RAGDegraded),
+			"stream": strconv.FormatBool(stream),
+		})
 	}
 	w.log.DebugContext(ctx, "workflow: rota decidida", "route", tr.Route, "cache_status", tr.CacheStatus,
 		"rag_hits", tr.RAGHits, "rag_degraded", tr.RAGDegraded, "stream", stream, "duration_ms", tr.Duration.Milliseconds())

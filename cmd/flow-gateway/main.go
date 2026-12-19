@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -55,6 +56,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	srv.Handle(http.MethodPost, chatPath, newChatHandler(cfg.OpenRouter, log))
 	admin := server.NewAdmin(cfg.Server, log)
 	if admin == nil {
 		return srv.Run(ctx)
